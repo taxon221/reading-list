@@ -206,10 +206,14 @@ export async function refreshDueFeeds(minutes: number) {
 	return { checked: due.length, imported };
 }
 
+const DAILY_MINUTES = 24 * 60;
+
 /** Keeps feeds fresh while the server runs. RSS_REFRESH_MINUTES=0 turns it off. */
 export function startFeedRefresh() {
-	const configured = Number(Bun.env.RSS_REFRESH_MINUTES?.trim() || 60);
-	const minutes = Number.isFinite(configured) ? configured : 60;
+	const configured = Number(
+		Bun.env.RSS_REFRESH_MINUTES?.trim() || DAILY_MINUTES,
+	);
+	const minutes = Number.isFinite(configured) ? configured : DAILY_MINUTES;
 	if (minutes <= 0) return;
 	let running = false;
 	setInterval(async () => {

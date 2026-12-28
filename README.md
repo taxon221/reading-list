@@ -82,7 +82,7 @@ https://example.com/feed.xml
 
 Adding a feed follows it from that point onward. Existing posts already in the feed are marked as seen and are not added to the reading list. Future posts are imported with only these default tags: `newsletter` and `rss`. They are saved as articles unless the link is a video, podcast, PDF or EPUB.
 
-Feeds refresh about once an hour while the server runs. Set `RSS_REFRESH_MINUTES` to change that, or to `0` to turn it off. To refresh right away, use Refresh feeds under RSS feeds in Settings. To refresh from a scheduler/cron job instead, run:
+Feeds refresh once a day while the server runs. Set `RSS_REFRESH_MINUTES` to change that (the default is `1440`), or to `0` to turn it off. To refresh right away, use Refresh feeds under RSS feeds in Settings. To refresh from a scheduler/cron job instead, run:
 
 ```bash
 bun run rss:import
