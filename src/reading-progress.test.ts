@@ -353,3 +353,72 @@ test("shows an article before its highlights arrive and still counts them", asyn
 		fixture.browser.window.close();
 	}
 });
+
+test("marks an item read before the server answers and undoes it if saving fails", async () => {
+	let answer: ((response: Response) => void) | undefined;
+	const { browser, w, app } = openBrowser((path, init) => {
+		if (init?.method === "PATCH")
+			return new Promise((resolve) => {
+				answer = resolve;
+			});
+		return Promise.resolve(
+			Response.json(path === "/api/items" ? [item()] : []),
+		);
+	});
+	await app.loadItems();
+	const row = () => w.document.querySelector(".item") as HTMLElement;
+	const tap = () =>
+		(row().querySelector('[data-action="toggle-read"]') as HTMLElement).click();
+
+	tap();
+	expect(row().classList.contains("read")).toBe(true);
+	answer?.(new Response("{}", { status: 500 }));
+	await until(() => !row().classList.contains("read"));
+
+	tap();
+	answer?.(Response.json({}));
+	await Bun.sleep(5);
+	expect(row().classList.contains("read")).toBe(true);
+	browser.window.close();
+});
+
+test("shows changes made elsewhere when the app comes back to the front", async () => {
+	let library = [item()];
+	let reads = 0;
+	let duringRead: (() => void) | undefined;
+	const { browser, w, app } = openBrowser(async (path, init) => {
+		if (path !== "/api/items" || init?.method) return Response.json([]);
+		reads++;
+		const body = JSON.stringify(library);
+		duringRead?.();
+		duringRead = undefined;
+		return new Response(body);
+	});
+	w.progressFixture.initNetwork();
+	await app.loadItems();
+	const row = () => w.document.querySelector('.item[data-id="1"]');
+	const first = row();
+	let now = Date.now();
+	w.Date.now = () => now;
+	const comeBack = (after: number) => {
+		now += after;
+		w.document.dispatchEvent(new w.Event("visibilitychange"));
+	};
+
+	// A quick app switch doesn't reload anything.
+	comeBack(1_000);
+	expect(reads).toBe(1);
+
+	// Something is saved while the first check is on its way, so it checks again.
+	duringRead = () => {
+		library = [{ ...item(), id: 2, title: "Saved on another device" }, item()];
+		void w.fetch("/api/items/9", { method: "PATCH" });
+	};
+	comeBack(60_000);
+	await until(() => w.document.querySelectorAll(".item").length === 2);
+	expect(reads).toBe(3);
+	expect(w.document.getElementById("library-status")?.textContent).toBe("");
+	// Unchanged rows are reused rather than rebuilt.
+	expect(row()).toBe(first);
+	browser.window.close();
+});

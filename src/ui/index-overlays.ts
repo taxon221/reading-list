@@ -14,12 +14,15 @@ export function renderIndexOverlays() {
           <div class="reader-header-main">
             <div class="reader-title" id="reader-title">Loading...</div>
             <div class="reader-actions">
-              <div class="reader-font-controls" aria-label="Text size">
-                <button type="button" class="reader-btn reader-font-btn" id="reader-font-decrease" title="Decrease text size" aria-label="Decrease text size">A−</button>
-                <span class="reader-font-label" id="reader-font-label" aria-hidden="true">20px</span>
-                <button type="button" class="reader-btn reader-font-btn" id="reader-font-increase" title="Increase text size" aria-label="Increase text size">A+</button>
+              <button type="button" class="reader-btn reader-display-toggle" id="reader-display-toggle" title="Text size and theme" aria-label="Text size and theme" aria-expanded="false" aria-controls="reader-display-menu">Aa</button>
+              <div class="reader-display-menu" id="reader-display-menu">
+                <div class="reader-font-controls" aria-label="Text size">
+                  <button type="button" class="reader-btn reader-font-btn" id="reader-font-decrease" title="Decrease text size" aria-label="Decrease text size">A−</button>
+                  <span class="reader-font-label" id="reader-font-label" aria-hidden="true">20px</span>
+                  <button type="button" class="reader-btn reader-font-btn" id="reader-font-increase" title="Increase text size" aria-label="Increase text size">A+</button>
+                </div>
+                <button type="button" class="reader-btn theme-toggle" id="reader-theme-toggle" aria-label="Theme" title="Theme: Device"><span class="theme-symbol theme-symbol-system" aria-hidden="true">◐</span><span class="theme-symbol theme-symbol-dark" aria-hidden="true">☾</span><span class="theme-symbol theme-symbol-light" aria-hidden="true">☼</span></button>
               </div>
-              <button type="button" class="reader-btn theme-toggle" id="reader-theme-toggle" aria-label="Theme" title="Theme: Device"><span class="theme-symbol theme-symbol-system" aria-hidden="true">◐</span><span class="theme-symbol theme-symbol-dark" aria-hidden="true">☾</span><span class="theme-symbol theme-symbol-light" aria-hidden="true">☼</span></button>
               <button type="button" class="reader-btn" id="reader-toggle-notes" title="Notes and highlights (H)" aria-label="Notes and highlights" aria-expanded="false" aria-controls="reader-sidebar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg></button>
               <a href="#" id="reader-open-original" class="reader-btn" target="_blank" rel="noopener" title="Open original (O)" aria-label="Open original"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg></a>
               <button type="button" class="reader-btn reader-close" id="reader-close" title="Close (Esc)" aria-label="Close reader"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg></button>
@@ -39,6 +42,7 @@ export function renderIndexOverlays() {
     <div class="item-dropdown-menu" id="item-dropdown-menu" style="display: none">
       <button type="button" class="dropdown-item" id="dropdown-edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>Edit</button>
       <button type="button" class="dropdown-item" id="dropdown-open-url"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>Open original URL</button>
+      <button type="button" class="dropdown-item dropdown-item-delete" id="dropdown-delete"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path></svg>Delete</button>
     </div>
 
     <!-- After the reader: the last open dialog in page order takes focus. -->
@@ -63,7 +67,7 @@ export function renderIndexOverlays() {
             <div class="form-group"><label for="title">Title</label><input type="text" id="title" placeholder="Title" class="title-input" /></div>
             <div class="form-group"><label for="author">Author</label><input type="text" id="author" placeholder="Author" class="author-input" /></div>
             <div class="form-group" id="add-type-group"><label for="type-select">Type</label><select id="type-select"><option value="article">Article</option><option value="video">Video</option><option value="pdf">PDF</option><option value="ebook">Ebook</option><option value="podcast">Podcast</option></select></div>
-            <div class="form-group"><label>Tags</label><div class="tags-input" id="tags-input"><input type="text" id="tag-input" placeholder="Add tags (Enter or Tab)" autocomplete="off" /></div></div>
+            <div class="form-group"><label>Tags</label><div class="tags-input" id="tags-input"><input type="text" id="tag-input" placeholder="Add tags (Enter or Tab)" autocomplete="off" autocapitalize="none" enterkeyhint="done" /></div></div>
           </div>
           <div class="modal-actions"><button type="button" class="btn-secondary" id="add-modal-cancel">Cancel</button><button type="submit" class="btn-primary" id="submit-btn">Add</button></div>
         </form>
@@ -89,7 +93,7 @@ export function renderIndexOverlays() {
           <div class="form-group"><label for="edit-title">Title</label><input type="text" id="edit-title" /></div>
           <div class="form-group"><label for="edit-author">Author</label><input type="text" id="edit-author" /></div>
           <div class="form-group"><label for="edit-type">Type</label><select id="edit-type"><option value="article">Article</option><option value="video">Video</option><option value="pdf">PDF</option><option value="ebook">Ebook</option><option value="podcast">Podcast</option></select></div>
-          <div class="form-group"><label>Tags</label><div class="tags-input" id="edit-tags-input"><input type="text" id="edit-tag-input" placeholder="Add tags (press Enter)" autocomplete="off" /></div></div>
+          <div class="form-group"><label>Tags</label><div class="tags-input" id="edit-tags-input"><input type="text" id="edit-tag-input" placeholder="Add tags (press Enter)" autocomplete="off" autocapitalize="none" enterkeyhint="done" /></div></div>
           <div class="modal-actions"><button type="button" class="btn-secondary" id="modal-cancel">Cancel</button><button type="submit" class="btn-primary">Save</button></div>
         </form>
       </div>

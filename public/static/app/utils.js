@@ -643,7 +643,9 @@ export function renderItemProgressMeta(item) {
 	if (!info) return null;
 
 	const stack = document.createElement("div");
-	stack.className = "item-progress-stack";
+	stack.className = info.ratio
+		? "item-progress-stack"
+		: "item-progress-stack is-unstarted";
 	stack.title = "Reading progress";
 
 	const label = document.createElement("span");

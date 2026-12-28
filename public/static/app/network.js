@@ -1,3 +1,6 @@
+/** Counts requests that change data, so a slow read can tell it is outdated. */
+export let writeCount = 0;
+
 /** Forgets requests the page made on load, so later reads are always fresh. */
 export function dropEarlyResponses() {
 	delete window.earlyResponses;
@@ -19,7 +22,10 @@ export function initNetwork() {
 			return original(input, init);
 		const method = (init.method || input.method || "GET").toUpperCase();
 		// Anything that changes data makes the early copies outdated.
-		if (method !== "GET") dropEarlyResponses();
+		if (method !== "GET") {
+			writeCount++;
+			dropEarlyResponses();
+		}
 		const path = url.pathname + url.search;
 		const early = window.earlyResponses?.[path];
 		if (early) {

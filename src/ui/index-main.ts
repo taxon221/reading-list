@@ -33,7 +33,7 @@ export function renderIndexMain() {
         <section class="search-section">
           <div class="search-shell" id="search-shell">
             <div class="search-token-list" id="search-token-list"></div>
-            <input type="text" id="search-input" class="search-input" placeholder="Search titles, authors or websites…" aria-label="Search your library" autocomplete="off" aria-keyshortcuts="S" title="Search (S)" />
+            <input type="text" id="search-input" class="search-input" placeholder="Search titles, authors or websites…" aria-label="Search your library" autocomplete="off" autocapitalize="none" enterkeyhint="search" aria-keyshortcuts="S" title="Search (S)" />
             <button type="button" class="search-action-btn" id="save-view-open">Save view</button>
             <div class="search-suggestions" id="search-suggestions" aria-live="polite"></div>
           </div>

@@ -3,6 +3,10 @@ import { appCode, createBrowser, until } from "./browser-fixture";
 
 const source = await appCode;
 
+// The app keeps loading after its first screen, and fails if its window is
+// already gone.
+const startupSettled = () => Bun.sleep(50);
+
 test.each([
 	"owner",
 	"reader",
@@ -50,6 +54,7 @@ test.each([
 		expect(w.document.activeElement).toBe(el("account-button"));
 		expect(errors).toEqual([]);
 	} finally {
+		await startupSettled();
 		w.close();
 	}
 });
@@ -137,6 +142,7 @@ test.each([
 		}
 		expect(errors).toEqual([]);
 	} finally {
+		await startupSettled();
 		w.close();
 	}
 });

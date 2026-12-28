@@ -115,6 +115,71 @@ export function showReaderError(
 	dom.readerContent.replaceChildren(wrapper);
 }
 
+const PHONE_LAYOUT = "(max-width: 640px)";
+const SCROLL_STEP = 8;
+
+export function setReaderChromeHidden(isHidden) {
+	dom.readerModal?.classList.toggle("chrome-hidden", isHidden);
+	if (isHidden) setReaderDisplayMenuOpen(false);
+}
+
+export function setReaderDisplayMenuOpen(isOpen) {
+	dom.readerDisplayMenu?.classList.toggle("open", isOpen);
+	dom.readerDisplayToggle?.setAttribute("aria-expanded", String(isOpen));
+}
+
+/** Back to a fixed toolbar, for PDFs, EPUBs, videos and the next article. */
+export function resetReaderChrome() {
+	dom.readerModal?.classList.remove("floating-chrome");
+	setReaderChromeHidden(false);
+	setReaderDisplayMenuOpen(false);
+}
+
+/**
+ * On phones the toolbar floats over an article: scrolling down slides it away,
+ * scrolling up or reaching either end brings it back.
+ */
+export function floatReaderChrome(iframe) {
+	const doc = getIframeDocument(iframe);
+	const root = doc?.documentElement;
+	const view = doc?.defaultView;
+	if (!view || root?.dataset.readerKind !== "parsed-article") return;
+	if (root.dataset.rlChromeBound === "1") return;
+	root.dataset.rlChromeBound = "1";
+	dom.readerModal?.classList.add("floating-chrome");
+	syncOpenArticleTheme();
+
+	// Restoring the saved position also scrolls; only react to the reader.
+	let touched = false;
+	let turnedAt = view.scrollY;
+	let last = view.scrollY;
+	doc.addEventListener("pointerdown", () => setReaderDisplayMenuOpen(false));
+	doc.addEventListener(
+		"touchstart",
+		() => {
+			touched = true;
+			turnedAt = last = view.scrollY;
+		},
+		{ passive: true },
+	);
+	view.addEventListener(
+		"scroll",
+		() => {
+			const end = root.scrollHeight - view.innerHeight;
+			const y = Math.min(end, Math.max(0, view.scrollY));
+			if (y > last !== last > turnedAt) turnedAt = last;
+			last = y;
+			if (y < SCROLL_STEP || end - y < SCROLL_STEP)
+				setReaderChromeHidden(false);
+			else if (touched && Math.abs(y - turnedAt) > SCROLL_STEP)
+				setReaderChromeHidden(
+					y > turnedAt && dom.readerSidebar?.classList.contains("hidden"),
+				);
+		},
+		{ passive: true },
+	);
+}
+
 export function setReaderSidebarOpen(isOpen) {
 	if (!dom.readerSidebar || !dom.readerToggleNotes) return;
 
@@ -200,11 +265,11 @@ export function buildParsedArticleDocument(data) {
     <title>${title || "Article"}</title>
     <style>
       :root{color-scheme:${isDark ? "dark" : "light"};--rl-reader-bg:${background};--rl-reader-text:${text};--rl-reader-muted:${muted};--rl-reader-accent:${accent};--rl-reader-rule:${rule};--rl-reader-quote:${quote};--rl-reader-font-size:${fontSize}px}
-      html{background:var(--rl-reader-bg)}
+      html{background:var(--rl-reader-bg);scroll-padding-top:var(--rl-reader-chrome,0px)}
       body{margin:0 auto;padding:max(96px, calc(64px + env(safe-area-inset-top))) max(20px, env(safe-area-inset-right)) max(120px, calc(80px + env(safe-area-inset-bottom))) max(20px, env(safe-area-inset-left));max-width:44rem;background:var(--rl-reader-bg);color:var(--rl-reader-text);font-family:"Iowan Old Style","Palatino Linotype","Book Antiqua",Georgia,serif;font-size:var(--rl-reader-font-size,20px);line-height:1.78;letter-spacing:.01em;-webkit-text-size-adjust:100%;text-size-adjust:100%}
       .rl-reader-header{margin:0 0 2.6rem;padding-bottom:1.4rem;border-bottom:1px solid var(--rl-reader-rule)}
       .rl-reader-header h1{margin:0 0 .7rem;font-size:clamp(2rem,4vw,3.2rem);line-height:1.08;letter-spacing:-.02em}
-      @media (max-width:600px){body{padding:24px max(18px,env(safe-area-inset-right)) max(96px,calc(72px + env(safe-area-inset-bottom))) max(18px,env(safe-area-inset-left));line-height:1.7}.rl-reader-header{margin:0 0 1.6rem;padding-bottom:1rem}.rl-reader-header h1{font-size:clamp(1.5rem,6.5vw,2.25rem);line-height:1.15}}
+      @media (max-width:640px){body{padding:calc(24px + var(--rl-reader-chrome,0px)) max(18px,env(safe-area-inset-right)) max(96px,calc(72px + env(safe-area-inset-bottom))) max(18px,env(safe-area-inset-left));line-height:1.7}.rl-reader-header{margin:0 0 1.6rem;padding-bottom:1rem}.rl-reader-header h1{font-size:clamp(1.5rem,6.5vw,2.25rem);line-height:1.15}}
       .rl-byline{margin:.35rem 0 0;color:var(--rl-reader-muted)}
       img,video,iframe{max-width:100%;height:auto;border-radius:18px}
       figure{margin-inline:0}
@@ -314,6 +379,15 @@ export function syncOpenArticleTheme() {
 	style.setProperty("--rl-reader-rule", theme.rule);
 	style.setProperty("--rl-reader-quote", theme.quote);
 	style.setProperty("--rl-reader-font-size", `${getReaderFontSize()}px`);
+	// Leaves room for the toolbar where it floats over the text.
+	const floating =
+		dom.readerModal?.classList.contains("floating-chrome") &&
+		window.matchMedia(PHONE_LAYOUT).matches;
+	const header = floating && dom.readerModal.querySelector(".reader-header");
+	style.setProperty(
+		"--rl-reader-chrome",
+		`${header ? header.offsetHeight : 0}px`,
+	);
 }
 
 function getPdfReaderTheme() {

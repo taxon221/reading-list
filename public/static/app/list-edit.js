@@ -58,27 +58,35 @@ export function createListEditing({ app, loadItems, loadTags, filterByTag }) {
 		});
 	}
 
+	const savingRead = new Set();
+
 	async function toggleRead(id, currentStatus) {
-		if (state.isUnauthorized) return;
+		if (state.isUnauthorized || savingRead.has(id)) return;
+
+		// Update the row in place, before the server answers, so the tap feels
+		// instant and the list keeps its scroll and focus.
+		const show = (isRead) => {
+			const item = state.itemsById.get(Number(id));
+			if (!item) return;
+			item.is_read = isRead ? 1 : 0;
+			app.refreshReaderItem?.(id);
+		};
+		show(!currentStatus);
+		savingRead.add(id);
 
 		const response = await fetch(`/api/items/${id}`, {
 			method: "PATCH",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ is_read: !currentStatus }),
 		}).catch(() => null);
+		savingRead.delete(id);
+		if (!response?.ok) show(currentStatus);
 		if (response && handleAuthFailure(response)) return;
 		if (!response?.ok) {
 			showToast("Couldn't update this item. Please try again.", {
 				type: "error",
 			});
-			return;
 		}
-
-		// Update the row in place so the list keeps its scroll and focus.
-		const item = state.itemsById.get(Number(id));
-		if (!item) return loadItems();
-		item.is_read = currentStatus ? 0 : 1;
-		app.refreshReaderItem?.(id);
 	}
 
 	async function deleteItem(id) {
@@ -165,6 +173,12 @@ export function createListEditing({ app, loadItems, loadTags, filterByTag }) {
 				}
 			}
 			closeItemMenu();
+		});
+
+		dom.dropdownDelete?.addEventListener("click", () => {
+			const id = state.currentDropdownItemId;
+			closeItemMenu();
+			if (id) deleteItem(id);
 		});
 
 		document.addEventListener("click", (event) => {

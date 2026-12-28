@@ -5,6 +5,7 @@ import { createListFilters } from "./list-filters.js";
 import { createListRenderer } from "./list-render.js";
 import { createSavedViews } from "./list-saved-views.js";
 import { initListSearch, syncListSearchUi } from "./list-search.js";
+import { writeCount } from "./network.js";
 import { dom, handleAuthFailure, state } from "./shared.js";
 import { showToast } from "./toast.js";
 import {
@@ -37,6 +38,9 @@ const KEYBOARD_SHORTCUTS = [
 	"In the reader: O  Open original · H  Notes · T  Edit tags",
 	"← / →  Turn EPUB pages · Esc  Close",
 ].join("\n");
+
+// Coming back to the app after this long checks for changes made elsewhere.
+const RESUME_REFRESH_MS = 30_000;
 
 const READ_STATUS_KEY = "reading-list-read-status";
 const READ_STATUSES = ["all", "unread", "in-progress"];
@@ -162,24 +166,42 @@ export function initList(app) {
 		renderCurrentItems();
 	}
 
+	/** Redraws the list without moving the row at the top of the screen. */
+	function renderInPlace() {
+		const row = window.scrollY
+			? document.elementFromPoint(window.innerWidth / 2, 80)?.closest?.(".item")
+			: null;
+		const before = row?.getBoundingClientRect().top;
+		renderCurrentItems();
+		const after = row
+			? dom.itemsList?.querySelector(`.item[data-id="${row.dataset.id}"]`)
+			: null;
+		if (after) window.scrollBy(0, after.getBoundingClientRect().top - before);
+	}
+
 	let loadSequence = 0;
-	async function loadItems() {
+	let lastLoadAt = 0;
+	let lastBody = "";
+	/** Quiet loads run in the background and only touch the page on changes. */
+	async function loadItems({ quiet = false } = {}) {
 		if (state.isUnauthorized) return;
 		const sequence = ++loadSequence;
+		const writesBefore = writeCount;
 
 		const url = "/api/items";
 		const progressSnapshot = captureProgressSnapshot();
 		const status = document.getElementById("library-status");
-		status.textContent = "Loading your library…";
+		if (!quiet) status.textContent = "Loading your library…";
 		const response = await fetch(url).catch(() => null);
 		if (!response || (!response.ok && ![401, 403].includes(response.status))) {
+			if (quiet) return;
 			status.replaceChildren(
 				document.createTextNode("Couldn't load your library. "),
 			);
 			const retry = document.createElement("button");
 			retry.className = "header-link";
 			retry.textContent = "Try again";
-			retry.onclick = loadItems;
+			retry.onclick = () => loadItems();
 			status.append(retry);
 			return;
 		}
@@ -188,9 +210,12 @@ export function initList(app) {
 			return;
 		}
 		let items;
+		let body;
 		try {
-			items = await response.json();
+			body = await response.text();
+			items = JSON.parse(body);
 		} catch {
+			if (quiet) return;
 			status.textContent = "Couldn't load your library. Please try again.";
 			return;
 		}
@@ -200,13 +225,38 @@ export function initList(app) {
 			progressSnapshot.account !== (state.authUi.currentUser?.email || "guest")
 		)
 			return;
-		items = mergePendingProgress(items, progressSnapshot);
+		// Something was saved while this was loading, so it may be out of date.
+		if (quiet && writesBefore !== writeCount) return loadItems({ quiet });
+		lastLoadAt = Date.now();
 		status.textContent = "";
+		if (quiet && body === lastBody) return;
+		lastBody = body;
+		items = mergePendingProgress(items, progressSnapshot);
+		if (quiet) {
+			// Keeping unchanged items lets their rows be reused.
+			items = items.map((item) => {
+				const known = state.itemsById.get(Number(item.id));
+				return known && JSON.stringify(known) === JSON.stringify(item)
+					? known
+					: item;
+			});
+			state.itemsById = new Map(items.map((item) => [Number(item.id), item]));
+			renderInPlace();
+			void loadTags();
+			return;
+		}
 		state.itemsById = new Map(items.map((item) => [Number(item.id), item]));
 		syncFilterUi();
 		renderCurrentItems();
 		window.dispatchEvent(new Event("reading:library-loaded"));
 	}
+
+	// An installed app can sit in the background for days without reloading.
+	document.addEventListener("visibilitychange", () => {
+		if (document.visibilityState !== "visible" || !lastLoadAt) return;
+		if (Date.now() - lastLoadAt >= RESUME_REFRESH_MS)
+			void loadItems({ quiet: true });
+	});
 
 	async function loadTags() {
 		if (state.isUnauthorized) return;

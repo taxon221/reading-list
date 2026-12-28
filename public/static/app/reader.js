@@ -3,13 +3,16 @@ import {
 	createReaderLoadingState,
 	createVideoIframe,
 	fetchParsedArticle,
+	floatReaderChrome,
 	focusReaderFrame,
 	getReaderSourceUrl,
 	lockBackgroundScroll,
 	mountPdfReader,
 	openReaderOriginal,
 	resetEpubReader,
+	resetReaderChrome,
 	revokeReaderBlobUrl,
+	setReaderDisplayMenuOpen,
 	setReaderSidebarOpen,
 	showReaderError,
 	syncOpenArticleTheme,
@@ -103,6 +106,7 @@ export function initReader(app) {
 			if (location.hash !== hash) history.pushState({ reader: true }, "", hash);
 		}
 		readerApi.flushPendingProgressSave?.();
+		resetReaderChrome();
 		resetEpubReader();
 		readerApi.stopArticleProgressPoll?.();
 		readerApi.stopMobileSelectionPoll?.();
@@ -248,6 +252,7 @@ export function initReader(app) {
 				revokeReaderBlobUrl();
 				focusReaderFrame(iframe);
 				syncOpenArticleTheme();
+				floatReaderChrome(iframe);
 				readerApi.scheduleApplyHighlightsToDocument?.();
 				readerApi.setupIframeSelectionListener?.();
 				readerApi.setupArticleProgressTracking?.(itemUrl);
@@ -291,6 +296,7 @@ export function initReader(app) {
 		}
 		const closedItemId = state.currentReaderId;
 		document.title = "Reading List";
+		resetReaderChrome();
 		resetEpubReader();
 		revokeReaderBlobUrl();
 		readerApi.stopArticleProgressPoll?.();
@@ -358,6 +364,17 @@ export function initReader(app) {
 	dom.readerToggleNotes?.addEventListener("click", () => {
 		setReaderSidebarOpen(dom.readerSidebar?.classList.contains("hidden"));
 	});
+
+	dom.readerDisplayToggle?.addEventListener("click", () => {
+		setReaderDisplayMenuOpen(
+			!dom.readerDisplayMenu?.classList.contains("open"),
+		);
+	});
+	document.addEventListener("click", (event) => {
+		if (!event.target.closest?.("#reader-display-menu, #reader-display-toggle"))
+			setReaderDisplayMenuOpen(false);
+	});
+	window.addEventListener("resize", syncOpenArticleTheme);
 
 	document.addEventListener("keydown", (event) => {
 		const readerOpen =
