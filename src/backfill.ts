@@ -35,7 +35,10 @@ const MODES: Record<string, BackfillMode> = {
 		selectSql: `
 			SELECT id, user_id, url, title, author
 			FROM items
-			WHERE (author = '' OR title = '' OR title = url
+			WHERE (author = '' OR author LIKE 'http%://%'
+				OR author LIKE 'published on %' OR author = 'Follow the author'
+				OR author LIKE 'Contributors to Wikimedia%'
+				OR title = '' OR title = url
 				OR url LIKE '%//' || title || '/%' OR url LIKE '%//www.' || title || '/%')
 				AND (url LIKE 'http://%' OR url LIKE 'https://%')
 			ORDER BY created_at DESC, id DESC

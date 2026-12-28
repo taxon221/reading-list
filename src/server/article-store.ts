@@ -11,6 +11,7 @@ import {
 	normalizeStoredPreviewImage,
 } from "./content-utils";
 import { getOwnedItem } from "./item-store";
+import { isJunkAuthor } from "./page-details";
 import type { ItemRow } from "./types";
 
 let cachedPurifier: DOMPurify | undefined;
@@ -231,18 +232,21 @@ export async function fillItemDetails(
 ) {
 	const meta = await fetchRemoteMetadata(item.url);
 	const title = hasTitle(item) ? "" : meta?.title || "";
-	if (!meta || !(title || meta.author || meta.image)) return false;
+	const junkAuthor = isJunkAuthor(item.author) ? item.author : "";
+	if (!meta || !(title || meta.author || meta.image || junkAuthor))
+		return false;
 	db.query(
-		"UPDATE items SET title=CASE WHEN ?<>'' AND title=? THEN ? ELSE title END,author=CASE WHEN author='' THEN ? ELSE author END,preview_image=CASE WHEN preview_image='' THEN ? ELSE preview_image END WHERE id=? AND user_id=? AND url=?",
+		"UPDATE items SET title=CASE WHEN ?<>'' AND title=? THEN ? ELSE title END,author=CASE WHEN author='' OR author=? THEN ? ELSE author END,preview_image=CASE WHEN preview_image='' THEN ? ELSE preview_image END WHERE id=? AND user_id=? AND url=?",
 	).run(
 		title,
 		item.title,
 		title,
+		junkAuthor,
 		meta.author || "",
 		normalizeStoredPreviewImage(meta.image),
 		item.id,
 		item.user_id,
 		item.url,
 	);
-	return Boolean(title || (!item.author && meta.author));
+	return Boolean(title || ((!item.author || junkAuthor) && meta.author));
 }

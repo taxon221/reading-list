@@ -78,7 +78,7 @@ Articles open fastest from their saved copy. New links are saved automatically; 
 bun run backfill:articles
 ```
 
-To fill in missing titles and authors for items you already have, run the command below. It never replaces a title or author that is already there.
+To fill in missing titles and authors for items you already have, run the command below. It keeps real titles and authors that are already there, and only replaces leftovers such as a web address in the author field.
 
 ```bash
 bun run backfill:details

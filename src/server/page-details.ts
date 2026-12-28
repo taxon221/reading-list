@@ -95,6 +95,13 @@ function structuredAuthors(document: Document) {
 	return [];
 }
 
+/** True for page text or links that were once mistaken for an author. */
+export function isJunkAuthor(author: string) {
+	return /^(https?:\/\/|(published|posted|updated) on\b|follow the author$|contributors to wikimedia)/i.test(
+		author,
+	);
+}
+
 /** Turns a raw byline into a name, or "" when it isn't one. */
 function cleanAuthor(raw: string) {
 	let name = collapse(raw)
@@ -104,7 +111,9 @@ function cleanAuthor(raw: string) {
 		.trim();
 	// RSS-style "someone@example.com (Jane Doe)".
 	name = name.match(/^\S+@\S+\s+\((.+)\)$/)?.[1] ?? name;
+	name = name.replace(/\s+[(<]\S+@\S+[)>]$/, "");
 	if (
+		isJunkAuthor(name) ||
 		!/\p{L}/u.test(name) ||
 		name.length > 80 ||
 		name.split(" ").length > 8 ||

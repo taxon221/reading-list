@@ -92,11 +92,17 @@ describe("page authors", () => {
 			"Jane Doe",
 		);
 		expect(read(meta("citation_author", "Doe, Jane")).author).toBe("Jane Doe");
+		expect(read(meta("author", "Jane Doe (jane@a.com)")).author).toBe(
+			"Jane Doe",
+		);
 		for (const value of [
 			"https://www.facebook.com/jane",
 			"@publication",
 			"admin",
 			"jane@example.com",
+			"Published on June 19, 2024",
+			"Follow the author",
+			"Contributors to Wikimedia projects",
 		])
 			expect(read(meta("author", value)).author).toBe("");
 		expect(read(meta("twitter:creator", "publication")).author).toBe("");
