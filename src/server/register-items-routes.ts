@@ -19,6 +19,7 @@ import {
 	removeUploadedFile,
 	setUserSavedViews,
 } from "./item-store";
+import { cachedJson } from "./response-cache";
 import type { AppBindings, ItemRow } from "./types";
 
 type JsonObject = Record<string, unknown>;
@@ -48,10 +49,44 @@ function tagNameMatch(column: string, names: string[]) {
 	};
 }
 
-type ItemListRow = ItemRow & {
-	highlight_count: number;
-	tags_json: string;
-};
+function attachTagsAndCounts(userId: number, items: ItemRow[]) {
+	if (items.length === 0) return [];
+
+	const tagRows = db
+		.query(
+			`SELECT it.item_id, t.name
+			FROM item_tags it
+			JOIN tags t ON t.id = it.tag_id
+			WHERE t.user_id = ?
+			ORDER BY it.item_id, t.name`,
+		)
+		.all(userId) as { item_id: number; name: string }[];
+	const tagsByItem = new Map<number, string[]>();
+	for (const row of tagRows) {
+		const list = tagsByItem.get(row.item_id);
+		if (list) list.push(row.name);
+		else tagsByItem.set(row.item_id, [row.name]);
+	}
+
+	const highlightRows = db
+		.query(
+			`SELECT item_id, COUNT(*) AS count
+			FROM highlights
+			WHERE user_id = ?
+			GROUP BY item_id`,
+		)
+		.all(userId) as { item_id: number; count: number }[];
+	const highlightsByItem = new Map<number, number>();
+	for (const row of highlightRows) {
+		highlightsByItem.set(row.item_id, row.count);
+	}
+
+	return items.map((item) => ({
+		...item,
+		highlight_count: highlightsByItem.get(item.id) ?? 0,
+		tags: tagsByItem.get(item.id) ?? [],
+	}));
+}
 
 function shouldAutoMarkRead(progress: unknown) {
 	if (!progress || typeof progress !== "object") return false;
@@ -83,131 +118,103 @@ function shouldAutoMarkRead(progress: unknown) {
 export function registerItemRoutes(app: Hono<AppBindings>) {
 	app.get("/api/items", (c) => {
 		const currentUser = getCurrentUser(c);
-		const tagsParam = c.req.query("tags");
-		const excludeTagsParam = c.req.query("exclude_tags");
-		const typesParam = c.req.query("types");
+		const tagsParam = c.req.query("tags") || "";
+		const excludeTagsParam = c.req.query("exclude_tags") || "";
+		const typesParam = c.req.query("types") || "";
+		const cacheKey = `items:${currentUser.id}:${JSON.stringify([tagsParam, excludeTagsParam, typesParam])}`;
 
-		const tagList = (value: string | undefined) =>
-			(value || "")
-				.split(",")
-				.map((tag) => tag.trim())
-				.filter(Boolean);
-		const tags = tagList(tagsParam);
-		const excludeTags = tagList(excludeTagsParam);
-		const types = typesParam ? typesParam.split(",").filter(Boolean) : [];
+		return cachedJson(c, cacheKey, () => {
+			const tagList = (value: string) =>
+				value
+					.split(",")
+					.map((tag) => tag.trim())
+					.filter(Boolean);
+			const tags = tagList(tagsParam);
+			const excludeTags = tagList(excludeTagsParam);
+			const types = typesParam ? typesParam.split(",").filter(Boolean) : [];
 
-		let query = `
-			WITH tag_data AS (
-				SELECT item_id, json_group_array(name) AS tags_json
-				FROM (
-					SELECT it.item_id, t.name
-					FROM item_tags it
-					JOIN tags t ON t.id = it.tag_id
-					WHERE t.user_id = ?
-					ORDER BY it.item_id, t.name
-				)
-				GROUP BY item_id
-			), highlight_data AS (
-				SELECT item_id, COUNT(*) AS highlight_count
-				FROM highlights
-				WHERE user_id = ?
-				GROUP BY item_id
-			)
-			SELECT i.*, COALESCE(td.tags_json, '[]') AS tags_json,
-				COALESCE(hd.highlight_count, 0) AS highlight_count
-			FROM items i
-			LEFT JOIN tag_data td ON td.item_id = i.id
-			LEFT JOIN highlight_data hd ON hd.item_id = i.id
-			WHERE i.user_id = ?`;
-		const conditions: string[] = [];
-		const params: Array<string | number> = [
-			currentUser.id,
-			currentUser.id,
-			currentUser.id,
-		];
+			let query = "SELECT i.* FROM items i WHERE i.user_id = ?";
+			const conditions: string[] = [];
+			const params: Array<string | number> = [currentUser.id];
 
-		if (tags.length > 0) {
-			const match = tagNameMatch("t.name", tags);
-			conditions.push(
-				`i.id IN (
+			if (tags.length > 0) {
+				const match = tagNameMatch("t.name", tags);
+				conditions.push(
+					`i.id IN (
           SELECT it.item_id FROM item_tags it
           JOIN tags t ON it.tag_id = t.id
           WHERE t.user_id = ? AND ${match.sql}
         )`,
-			);
-			params.push(currentUser.id);
-			params.push(...match.params);
-		}
+				);
+				params.push(currentUser.id);
+				params.push(...match.params);
+			}
 
-		if (excludeTags.length > 0) {
-			const match = tagNameMatch("t.name", excludeTags);
-			conditions.push(
-				`i.id NOT IN (
+			if (excludeTags.length > 0) {
+				const match = tagNameMatch("t.name", excludeTags);
+				conditions.push(
+					`i.id NOT IN (
           SELECT it.item_id FROM item_tags it
           JOIN tags t ON it.tag_id = t.id
           WHERE t.user_id = ? AND ${match.sql}
         )`,
-			);
-			params.push(currentUser.id);
-			params.push(...match.params);
-		}
+				);
+				params.push(currentUser.id);
+				params.push(...match.params);
+			}
 
-		if (types.length > 0) {
-			const placeholders = types.map(() => "?").join(",");
-			conditions.push(`i.type IN (${placeholders})`);
-			params.push(...types);
-		}
+			if (types.length > 0) {
+				const placeholders = types.map(() => "?").join(",");
+				conditions.push(`i.type IN (${placeholders})`);
+				params.push(...types);
+			}
 
-		if (conditions.length > 0) {
-			query += ` AND ${conditions.join(" AND ")}`;
-		}
+			if (conditions.length > 0) {
+				query += ` AND ${conditions.join(" AND ")}`;
+			}
 
-		query += " ORDER BY i.created_at DESC, i.id DESC";
+			query += " ORDER BY i.created_at DESC, i.id DESC";
 
-		const items = db.query(query).all(...params) as ItemListRow[];
-		const itemsWithTags = items.map(({ tags_json, ...item }) => {
-			let tags: string[] = [];
-			try {
-				tags = JSON.parse(tags_json) as string[];
-			} catch {}
-			return { ...item, tags };
+			const items = db.query(query).all(...params) as ItemRow[];
+			return attachTagsAndCounts(currentUser.id, items);
 		});
-
-		return c.json(itemsWithTags);
 	});
 
 	app.get("/api/items/facets", (c) => {
 		const currentUser = getCurrentUser(c);
-		const rows = db
-			.query("SELECT url, author FROM items WHERE user_id = ?")
-			.all(currentUser.id) as { url: string; author: string }[];
+		return cachedJson(c, `facets:${currentUser.id}`, () => {
+			const rows = db
+				.query("SELECT url, author FROM items WHERE user_id = ?")
+				.all(currentUser.id) as { url: string; author: string }[];
 
-		const authors = new Set<string>();
-		const domains = new Set<string>();
-		for (const row of rows) {
-			const author = (row.author || "").trim();
-			if (author) authors.add(author);
-			try {
-				const host = new URL(row.url).hostname
-					.replace(/^www\./i, "")
-					.toLowerCase();
-				if (host) domains.add(host);
-			} catch {
-				/* ignore */
+			const authors = new Set<string>();
+			const domains = new Set<string>();
+			for (const row of rows) {
+				const author = (row.author || "").trim();
+				if (author) authors.add(author);
+				try {
+					const host = new URL(row.url).hostname
+						.replace(/^www\./i, "")
+						.toLowerCase();
+					if (host) domains.add(host);
+				} catch {
+					/* ignore */
+				}
 			}
-		}
 
-		return c.json({
-			authors: [...authors].sort((left, right) => left.localeCompare(right)),
-			domains: [...domains].sort((left, right) => left.localeCompare(right)),
+			return {
+				authors: [...authors].sort((left, right) => left.localeCompare(right)),
+				domains: [...domains].sort((left, right) => left.localeCompare(right)),
+			};
 		});
 	});
 
 	app.get("/api/tags", (c) => {
 		const currentUser = getCurrentUser(c);
-		const tags = db
-			.query(
-				`
+		return cachedJson(c, `tags:${currentUser.id}`, () =>
+			db
+				.query(
+					`
           SELECT tags.name, COUNT(items.id) as count
           FROM tags
           LEFT JOIN item_tags ON tags.id = item_tags.tag_id
@@ -217,9 +224,9 @@ export function registerItemRoutes(app: Hono<AppBindings>) {
           HAVING count > 0
           ORDER BY tags.name
         `,
-			)
-			.all(currentUser.id);
-		return c.json(tags);
+				)
+				.all(currentUser.id),
+		);
 	});
 
 	app.get("/api/preferences/saved-views", (c) => {
@@ -302,32 +309,30 @@ export function registerItemRoutes(app: Hono<AppBindings>) {
 		if (!item) return c.json({ error: "Item not found" }, 404);
 
 		db.transaction(() => {
+			const updates: string[] = [];
+			const values: Array<string | number> = [];
+
 			if (body.is_read !== undefined) {
-				db.query(
-					"UPDATE items SET is_read = ? WHERE id = ? AND user_id = ?",
-				).run(body.is_read ? 1 : 0, id, currentUser.id);
+				updates.push("is_read = ?");
+				values.push(body.is_read ? 1 : 0);
 			}
-
 			if (body.title !== undefined) {
-				db.query("UPDATE items SET title = ? WHERE id = ? AND user_id = ?").run(
-					text(body.title),
-					id,
-					currentUser.id,
-				);
+				updates.push("title = ?");
+				values.push(text(body.title));
 			}
-
 			if (body.author !== undefined) {
-				db.query(
-					"UPDATE items SET author = ? WHERE id = ? AND user_id = ?",
-				).run(text(body.author), id, currentUser.id);
+				updates.push("author = ?");
+				values.push(text(body.author));
+			}
+			if (body.notes !== undefined) {
+				updates.push("notes = ?");
+				values.push(text(body.notes));
 			}
 
-			if (body.notes !== undefined) {
-				db.query("UPDATE items SET notes = ? WHERE id = ? AND user_id = ?").run(
-					text(body.notes),
-					id,
-					currentUser.id,
-				);
+			if (updates.length > 0) {
+				db.query(
+					`UPDATE items SET ${updates.join(", ")} WHERE id = ? AND user_id = ?`,
+				).run(...values, id, currentUser.id);
 			}
 
 			if (body.tags !== undefined) {
@@ -404,8 +409,10 @@ export function registerItemRoutes(app: Hono<AppBindings>) {
 			return c.json({ error: "Uploaded file URL cannot be changed" }, 400);
 		}
 
-		const nextAuthor =
-			author !== undefined ? text(author) : existingItem.author || "";
+		// Clients only send the fields they edit (the web dialog has no notes
+		// field), so anything left out keeps its saved value.
+		const keep = (value: unknown, saved: string) =>
+			value === undefined ? saved : text(value);
 		const nextPreviewImage =
 			normalizeStoredPreviewImage(preview_image) ||
 			(url === existingItem.url ? existingItem.preview_image : "");
@@ -423,17 +430,19 @@ export function registerItemRoutes(app: Hono<AppBindings>) {
 				"UPDATE items SET url = ?, title = ?, author = ?, type = ?, preview_image = ?, reading_time_minutes = ?, notes = ? WHERE id = ? AND user_id = ?",
 			).run(
 				url,
-				text(title),
-				nextAuthor,
+				keep(title, existingItem.title),
+				keep(author, existingItem.author),
 				type === undefined ? existingItem.type : savedType(url, type),
 				nextPreviewImage,
 				nextReadingTimeMinutes,
-				text(notes),
+				keep(notes, existingItem.notes),
 				id,
 				currentUser.id,
 			);
-			db.query("DELETE FROM item_tags WHERE item_id = ?").run(id);
-			attachTagsToItem(id, currentUser.id, tags);
+			if (tags !== undefined) {
+				db.query("DELETE FROM item_tags WHERE item_id = ?").run(id);
+				attachTagsToItem(id, currentUser.id, tags);
+			}
 			if (upload && urlChanged)
 				db.query("DELETE FROM uploaded_files WHERE item_id = ?").run(id);
 		})();
@@ -549,16 +558,17 @@ export function registerItemRoutes(app: Hono<AppBindings>) {
 
 	app.get("/api/highlights", (c) => {
 		const currentUser = getCurrentUser(c);
-		const highlights = db
-			.query(
-				`SELECT h.*, i.title as item_title, i.url as item_url, i.type as item_type
+		return cachedJson(c, `highlights:${currentUser.id}`, () =>
+			db
+				.query(
+					`SELECT h.*, i.title as item_title, i.url as item_url, i.type as item_type
          FROM highlights h
          JOIN items i ON h.item_id = i.id
          WHERE h.user_id = ? AND i.user_id = ?
          ORDER BY h.created_at DESC`,
-			)
-			.all(currentUser.id, currentUser.id);
-		return c.json(highlights);
+				)
+				.all(currentUser.id, currentUser.id),
+		);
 	});
 
 	app.get("/api/items/:id/highlights", (c) => {

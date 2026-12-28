@@ -31,6 +31,12 @@ Thumbs.db
 dist/
 build/
 
+# Browser automation snapshots
+.playwright-mcp/
+
+# Screenshots dropped in the project root
+/*.png
+
 # Local-only iOS app
 ios_composer/
 

@@ -1,10 +1,4 @@
-import {
-	generateAuthenticationOptions,
-	generateRegistrationOptions,
-	verifyAuthenticationResponse,
-	verifyRegistrationResponse,
-	type AuthenticatorTransport,
-} from "@simplewebauthn/server";
+import type { AuthenticatorTransport } from "@simplewebauthn/server";
 import type { Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { db } from "../db";
@@ -27,6 +21,9 @@ import {
 } from "./sessions";
 import { allowRequest, clientAddress } from "./rate-limit";
 import type { AppBindings, AppContext, CurrentUser } from "./types";
+
+// Loaded on first use, since only sign-in and passkey changes need it.
+const loadWebAuthn = () => import("@simplewebauthn/server");
 
 type Challenge = {
 	kind: "register" | "login";
@@ -168,6 +165,7 @@ export function registerAuthRoutes(app: Hono<AppBindings>) {
 		const keys = db
 			.query("SELECT id, transports FROM auth_passkeys WHERE user_id=?")
 			.all(user.id) as Passkey[];
+		const { generateRegistrationOptions } = await loadWebAuthn();
 		const options = await generateRegistrationOptions({
 			rpName: "Reading List",
 			rpID: new URL(origin(c)).hostname,
@@ -204,6 +202,7 @@ export function registerAuthRoutes(app: Hono<AppBindings>) {
 			return reject(c, "Sign in again.", 401);
 		if (saved.localSetup && getLocalSetupUser(c)?.id !== saved.userId)
 			return reject(c, "Setup is already complete. Please sign in.", 401);
+		const { verifyRegistrationResponse } = await loadWebAuthn();
 		const verified = await verifyRegistrationResponse({
 			response: body.response,
 			expectedChallenge: saved.challenge,
@@ -255,6 +254,7 @@ export function registerAuthRoutes(app: Hono<AppBindings>) {
 		});
 	});
 	app.post("/api/auth/login/options", async (c) => {
+		const { generateAuthenticationOptions } = await loadWebAuthn();
 		const options = await generateAuthenticationOptions({
 			rpID: new URL(origin(c)).hostname,
 			userVerification: "required",
@@ -275,6 +275,7 @@ export function registerAuthRoutes(app: Hono<AppBindings>) {
 				Buffer.from(String(key.user_id)).toString("base64url")
 		)
 			return reject(c, "Passkey could not be verified.", 401);
+		const { verifyAuthenticationResponse } = await loadWebAuthn();
 		const result = await verifyAuthenticationResponse({
 			response: body.response,
 			expectedChallenge: saved.challenge,

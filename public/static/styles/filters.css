@@ -244,10 +244,6 @@
     font-weight: 500;
 }
 
-.delete-dropdown-section {
-    padding-top: 0;
-}
-
 .delete-by-options,
 .delete-value-options {
     max-height: 180px;

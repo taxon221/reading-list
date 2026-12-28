@@ -64,7 +64,11 @@ export function initReader(app) {
 		resetEpubReader();
 		readerApi.stopArticleProgressPoll?.();
 		readerApi.stopMobileSelectionPoll?.();
+		// Moving straight to another item skips closeReader, so refresh the row
+		// of the one being left here.
+		const previousId = state.currentReaderId;
 		state.currentReaderId = id;
+		if (previousId && previousId !== id) app.refreshReaderItem?.(previousId);
 		state.readerIframe = null;
 		state.currentHighlights = [];
 

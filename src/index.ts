@@ -1,8 +1,7 @@
 import { registerLibraryRoutes } from "./server/register-library-routes";
 import { registerAuthRoutes } from "./server/register-auth-routes";
 import { HTTPException } from "hono/http-exception";
-import { type Context, Hono, type MiddlewareHandler } from "hono";
-import { serveStatic } from "hono/bun";
+import { Hono } from "hono";
 import { compress } from "hono/compress";
 import { csrf } from "hono/csrf";
 import { secureHeaders } from "hono/secure-headers";
@@ -17,12 +16,20 @@ import { registerContentRoutes } from "./server/register-content-routes";
 import { registerImportRoutes } from "./server/register-import-routes";
 import { registerItemRoutes } from "./server/register-items-routes";
 import { registerRssRoutes } from "./server/register-rss-routes";
+import { startFeedRefresh } from "./server/rss-import";
 import { registerShareRoutes } from "./server/register-share-routes";
+import {
+	serveCssBundle,
+	serveDiskAsset,
+	serveJsBundle,
+	servePrecompressedHtml,
+} from "./server/static-assets";
 import type { AppBindings } from "./server/types";
 import { renderIndexPage } from "./ui/index-page";
 
 const app = new Hono<AppBindings>();
-const indexPage = renderIndexPage();
+const indexRaw = new TextEncoder().encode(renderIndexPage());
+const indexGzip = Bun.gzipSync(indexRaw);
 const protectBrowserForms = csrf({
 	origin: (origin, c) =>
 		origin === new URL(Bun.env.APP_PUBLIC_URL || c.req.url).origin,
@@ -52,7 +59,8 @@ app.use("/api/*", (c, next) => {
 	if (!c.req.header("origin") && !c.req.header("sec-fetch-site")) return next();
 	return protectBrowserForms(c, next);
 });
-app.use("/*", compress());
+// Static files and cached lists arrive already gzipped and pass through as-is.
+app.use("/api/*", compress());
 app.use("/*", async (c, next) => {
 	await next();
 
@@ -70,55 +78,19 @@ app.use("/*", async (c, next) => {
 	}
 });
 
+// Bundled app assets rebuild automatically when source files change on disk.
+app.get("/static/app.bundle.js", (c) => serveJsBundle(c));
+app.get("/static/styles.bundle.css", (c) => serveCssBundle(c));
+
 // Static files keep their URLs across releases, so browsers store them but
 // revalidate each use; unchanged files answer with an empty 304.
-const revalidateStatic: MiddlewareHandler = async (c, next) => {
-	await next();
-	const etag = c.res.headers.get("ETag");
-	if (c.res.status !== 200 || !etag) return;
-	c.header("Cache-Control", "no-cache");
-	c.header("CDN-Cache-Control", "no-store");
-	c.header("Vary", "Accept-Encoding", { append: true });
-	const weak = (tag: string) => tag.trim().replace(/^W\//, "");
-	const ifNoneMatch = c.req.header("If-None-Match");
-	if (
-		ifNoneMatch
-			?.split(",")
-			.some((tag) => tag.trim() === "*" || weak(tag) === weak(etag))
-	) {
-		const headers = new Headers(c.res.headers);
-		headers.delete("Content-Length");
-		headers.delete("Content-Type");
-		c.res = new Response(null, { status: 304, headers });
-	}
-};
-const staticOptions = {
-	onFound(path: string, c: Context) {
-		const file = Bun.file(path);
-		c.header(
-			"ETag",
-			`W/"${file.size.toString(36)}-${Math.trunc(file.lastModified).toString(36)}"`,
-		);
-	},
-};
-
-app.use(
-	"/static/*",
-	revalidateStatic,
-	serveStatic({ root: "./public", ...staticOptions }),
+app.get("/static/*", (c) => serveDiskAsset(c, c.req.path.slice(1)));
+app.get("/manifest.webmanifest", (c) =>
+	serveDiskAsset(c, "manifest.webmanifest"),
 );
-app.get(
-	"/manifest.webmanifest",
-	revalidateStatic,
-	serveStatic({ path: "./public/manifest.webmanifest", ...staticOptions }),
-);
-app.get(
-	"/pdf-reader.html",
-	revalidateStatic,
-	serveStatic({ path: "./public/pdf-reader.html", ...staticOptions }),
-);
-app.get("/sw.js", serveStatic({ path: "./public/sw.js" }));
-app.get("/", (c) => c.html(indexPage));
+app.get("/pdf-reader.html", (c) => serveDiskAsset(c, "pdf-reader.html"));
+app.get("/sw.js", (c) => serveDiskAsset(c, "sw.js", false));
+app.get("/", (c) => servePrecompressedHtml(c, indexRaw, indexGzip));
 
 registerShareRoutes(app);
 registerAuthRoutes(app);
@@ -155,6 +127,9 @@ registerRssRoutes(app);
 
 const port = Bun.env.PORT || 3000;
 console.log(`Reading List running at http://localhost:${port}`);
+
+// Tests import this module without running it as the server.
+if (import.meta.main) startFeedRefresh();
 
 const localMode = Bun.env.AUTH_MODE === "local";
 export default {

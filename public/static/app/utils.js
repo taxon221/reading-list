@@ -481,12 +481,30 @@ function tokenMatchesValue(values, token) {
 	return normalized.some((value) => value.includes(needle));
 }
 
+const searchTextCache = new WeakMap();
+
+function getSearchableText(item) {
+	let cached = searchTextCache.get(item);
+	if (cached === undefined) {
+		cached =
+			`${item.title || ""} ${item.author || ""} ${item.url || ""} ${(item.tags || []).join(" ")}`.toLowerCase();
+		searchTextCache.set(item, cached);
+	}
+	return cached;
+}
+
+export function invalidateItemSearchCache(item) {
+	if (item && typeof item === "object") {
+		searchTextCache.delete(item);
+	}
+}
+
 function matchesSearchToken(item, token) {
 	if (!token) return true;
 	if (token.kind === "text") {
-		const combined =
-			`${item.title || ""} ${item.author || ""} ${item.url || ""} ${(item.tags || []).join(" ")}`.toLowerCase();
-		return combined.includes(String(token.value || "").toLowerCase());
+		return getSearchableText(item).includes(
+			String(token.value || "").toLowerCase(),
+		);
 	}
 	return tokenMatchesValue(getSearchItemValues(item, token.field), token);
 }
@@ -516,6 +534,14 @@ export function applySearch(items, query, tokens = []) {
 			? parseFreeTextTerms(trimmed)
 			: [];
 
+	if (
+		tokens.length === 0 &&
+		(!draftToken || draftToken.kind !== "field") &&
+		freeTerms.length === 0
+	) {
+		return items;
+	}
+
 	return items.filter((item) => {
 		for (const token of tokens) {
 			if (!matchesSearchToken(item, token)) return false;
@@ -527,9 +553,7 @@ export function applySearch(items, query, tokens = []) {
 
 		if (freeTerms.length === 0) return true;
 
-		const combined =
-			`${item.title || ""} ${item.author || ""} ${item.url || ""} ${(item.tags || []).join(" ")}`.toLowerCase();
-
+		const combined = getSearchableText(item);
 		return freeTerms.every((term) => combined.includes(term));
 	});
 }
@@ -640,7 +664,7 @@ export function renderItemProgressMeta(item) {
 
 // SQLite CURRENT_TIMESTAMP values are UTC without a zone ("2026-01-02 03:04:05").
 // Parsing them as-is treats them as local time, and older Safari rejects them.
-export function parseServerDate(value) {
+function parseServerDate(value) {
 	if (typeof value === "string") {
 		const match = value.match(
 			/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?)$/,
@@ -650,47 +674,83 @@ export function parseServerDate(value) {
 	return new Date(value);
 }
 
+const fullDateFormatter = new Intl.DateTimeFormat(undefined, {
+	dateStyle: "medium",
+	timeStyle: "short",
+});
+const shortDateFormatter = new Intl.DateTimeFormat("en-US", {
+	month: "short",
+	day: "numeric",
+});
+const shortDateWithYearFormatter = new Intl.DateTimeFormat("en-US", {
+	month: "short",
+	day: "numeric",
+	year: "numeric",
+});
+const fullDateCache = new Map();
+const domainCache = new Map();
+
 export function formatFullDate(dateStr) {
+	if (typeof dateStr === "string" && fullDateCache.has(dateStr)) {
+		return fullDateCache.get(dateStr);
+	}
 	const date = parseServerDate(dateStr);
-	if (Number.isNaN(date.getTime())) return "";
-	return date.toLocaleString(undefined, {
-		dateStyle: "medium",
-		timeStyle: "short",
-	});
+	const formatted = Number.isNaN(date.getTime())
+		? ""
+		: fullDateFormatter.format(date);
+	if (typeof dateStr === "string") {
+		if (fullDateCache.size >= 2000) fullDateCache.clear();
+		fullDateCache.set(dateStr, formatted);
+	}
+	return formatted;
 }
 
 export function formatDate(dateStr) {
 	const date = parseServerDate(dateStr);
 	if (Number.isNaN(date.getTime())) return "";
 	const now = new Date();
-	const startOfDay = (value) =>
-		new Date(value.getFullYear(), value.getMonth(), value.getDate());
-	const diffDays = Math.round(
-		(startOfDay(now) - startOfDay(date)) / (1000 * 60 * 60 * 24),
-	);
+	const nowDay = new Date(
+		now.getFullYear(),
+		now.getMonth(),
+		now.getDate(),
+	).getTime();
+	const dateDay = new Date(
+		date.getFullYear(),
+		date.getMonth(),
+		date.getDate(),
+	).getTime();
+	const diffDays = Math.round((nowDay - dateDay) / 86400000);
 
 	if (diffDays <= 0) return "Today";
 	if (diffDays === 1) return "Yesterday";
 	if (diffDays < 7) return `${diffDays}d ago`;
 
-	return date.toLocaleDateString("en-US", {
-		month: "short",
-		day: "numeric",
-		year: date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
-	});
+	return date.getFullYear() !== now.getFullYear()
+		? shortDateWithYearFormatter.format(date)
+		: shortDateFormatter.format(date);
 }
 
 export function getDomain(url) {
+	if (typeof url === "string" && domainCache.has(url)) {
+		return domainCache.get(url);
+	}
+
+	let domain;
 	if (typeof url === "string" && url.startsWith("/uploads/")) {
-		return "Local file";
+		domain = "Local file";
+	} else if (URL.canParse(url)) {
+		domain = new URL(url).hostname.replace(/^www\./, "");
+	} else if (typeof url === "string" && url.startsWith("/")) {
+		domain = "Local file";
+	} else {
+		domain = String(url || "").substring(0, 30);
 	}
 
-	if (URL.canParse(url)) {
-		return new URL(url).hostname.replace(/^www\./, "");
+	if (typeof url === "string") {
+		if (domainCache.size >= 2000) domainCache.clear();
+		domainCache.set(url, domain);
 	}
-
-	if (typeof url === "string" && url.startsWith("/")) return "Local file";
-	return String(url || "").substring(0, 30);
+	return domain;
 }
 
 export function getAuthorizedItemUrl(url) {
@@ -721,6 +781,22 @@ export function createEmptyState(title, hint = "", className = "empty-state") {
 	return wrapper;
 }
 
+export function escapeHtml(value) {
+	return String(value || "")
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("'", "&#39;");
+}
+
+/** Builds one element from trusted markup; escape any values placed in it. */
+export function createNode(html) {
+	const template = document.createElement("template");
+	template.innerHTML = html.trim();
+	return template.content.firstElementChild;
+}
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function createSvgNode(name, attributes = {}) {
@@ -742,7 +818,8 @@ export function createSvgIcon(attributes, children) {
 export function extractUrlFromText(text) {
 	if (!text) return "";
 	const match = text.match(/https?:\/\/[^\s]+/i);
-	return match ? match[0] : "";
+	// Sentences often end right after a link; that punctuation isn't part of it.
+	return match ? match[0].replace(/[.,;:!?'"]+$/, "") : "";
 }
 
 export function shouldIgnoreKeyboardShortcut(event) {
@@ -763,4 +840,16 @@ export function getIframeDocument(iframe) {
 
 export function isMobileViewport() {
 	return window.matchMedia("(max-width: 768px)").matches;
+}
+
+export function isMobilePwa() {
+	const standalone =
+		window.matchMedia?.("(display-mode: standalone)")?.matches ||
+		window.navigator.standalone === true;
+	if (!standalone) return false;
+
+	return (
+		window.matchMedia?.("(pointer: coarse)")?.matches ||
+		/android|iphone|ipad|ipod/i.test(window.navigator.userAgent || "")
+	);
 }

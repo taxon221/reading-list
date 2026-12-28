@@ -10,14 +10,14 @@ import type {
 	UserPreferencesRow,
 } from "./types";
 
-export const uploadsDir = `${dataDir}/uploads`;
+const uploadsDir = `${dataDir}/uploads`;
 const uploadsRoot = resolve(uploadsDir);
 
 if (!existsSync(uploadsDir)) {
 	mkdirSync(uploadsDir, { recursive: true });
 }
 
-export const allowedUploadExtensions = new Set(["pdf", "epub"]);
+const allowedUploadExtensions = new Set(["pdf", "epub"]);
 
 function normalizeSavedViewName(value: unknown): string {
 	return String(value || "")
@@ -139,7 +139,7 @@ export function getItemTags(
 		.map((tag) => (tag as TagRow).name);
 }
 
-export function normalizeTagNames(tags: unknown): string[] {
+function normalizeTagNames(tags: unknown): string[] {
 	if (!Array.isArray(tags)) return [];
 
 	const seen = new Set<string>();
@@ -249,16 +249,13 @@ function sanitizeFilenamePart(input: string): string {
 		.slice(0, 60);
 }
 
-export function createStoredFilename(
-	originalName: string,
-	extension: string,
-): string {
+function createStoredFilename(originalName: string, extension: string): string {
 	const parsed = parseTitleAuthorFromFilename(originalName);
 	const base = sanitizeFilenamePart(parsed.title || "file") || "file";
 	return `${Date.now()}-${crypto.randomUUID()}-${base}.${extension}`;
 }
 
-export function detectUploadedFileType(extension: string): string {
+function detectUploadedFileType(extension: string): string {
 	return extension === "pdf" ? "pdf" : "ebook";
 }
 
@@ -285,7 +282,7 @@ export function parseUploadTags(raw: string | null): string[] {
 	return [];
 }
 
-export function resolveUploadPath(filename: string): string | null {
+function resolveUploadPath(filename: string): string | null {
 	if (!/^[a-zA-Z0-9._-]+$/.test(filename)) return null;
 
 	const filePath = resolve(uploadsRoot, filename);
@@ -355,11 +352,7 @@ export function getUploadContentType(mediaType: "pdf" | "epub"): string {
 	return mediaType === "pdf" ? "application/pdf" : "application/epub+zip";
 }
 
-export function getUploadFileExtension(name: string): string {
-	return getFileExtension(name);
-}
-
-export type UploadImportResult =
+type UploadImportResult =
 	| { ok: true; id: number; title: string; storedUrl: string }
 	| { ok: false; name: string; reason: string };
 
@@ -377,7 +370,7 @@ export async function importUploadFileForUser(
 				name: file.name,
 				reason: "Files must be under 100 MB.",
 			};
-		const extension = getUploadFileExtension(file.name);
+		const extension = getFileExtension(file.name);
 		if (!allowedUploadExtensions.has(extension)) {
 			return {
 				ok: false,

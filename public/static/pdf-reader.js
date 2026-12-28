@@ -246,7 +246,7 @@ async function start() {
 					page.task?.cancel();
 					page.textLayer?.cancel();
 				}
-				pdf.destroy();
+				pdf.loadingTask.destroy();
 			},
 			{ once: true },
 		);

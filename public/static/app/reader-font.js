@@ -12,7 +12,11 @@ function clampFontSize(value) {
 
 export function getReaderFontSize() {
 	const stored = Number(localStorage.getItem(FONT_SIZE_STORAGE_KEY));
-	if (Number.isFinite(stored) && stored >= FONT_SIZE_MIN && stored <= FONT_SIZE_MAX) {
+	if (
+		Number.isFinite(stored) &&
+		stored >= FONT_SIZE_MIN &&
+		stored <= FONT_SIZE_MAX
+	) {
 		return stored;
 	}
 	return FONT_SIZE_DEFAULT;

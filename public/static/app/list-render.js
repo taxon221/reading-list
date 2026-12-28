@@ -5,18 +5,76 @@ import {
 	formatDate,
 	formatFullDate,
 	getDomain,
+	isMobilePwa,
 	renderItemProgressMeta,
 } from "./utils.js";
 
-function isMobilePwa() {
-	const standalone =
-		window.matchMedia?.("(display-mode: standalone)")?.matches ||
-		window.navigator.standalone === true;
-	if (!standalone) return false;
+const STROKE_ICON_ATTRS = {
+	viewBox: "0 0 24 24",
+	fill: "none",
+	stroke: "currentColor",
+	"stroke-width": "2",
+	"stroke-linecap": "round",
+	"stroke-linejoin": "round",
+};
 
-	return (
-		window.matchMedia?.("(pointer: coarse)")?.matches ||
-		/android|iphone|ipad|ipod/i.test(window.navigator.userAgent || "")
+const iconPrototypes = new Map();
+
+function cloneCachedIcon(key, factory) {
+	let prototype = iconPrototypes.get(key);
+	if (!prototype) {
+		prototype = factory();
+		iconPrototypes.set(key, prototype);
+	}
+	return prototype.cloneNode(true);
+}
+
+function getActionIcon(kind) {
+	if (kind === "highlight") {
+		return cloneCachedIcon("highlight", () =>
+			createSvgIcon(
+				{
+					viewBox: "0 0 24 24",
+					fill: "none",
+					stroke: "currentColor",
+					"stroke-width": "2",
+					width: "12",
+					height: "12",
+				},
+				[
+					{ name: "path", attributes: { d: "M12 2L2 7l10 5 10-5-10-5z" } },
+					{ name: "path", attributes: { d: "M2 17l10 5 10-5" } },
+					{ name: "path", attributes: { d: "M2 12l10 5 10-5" } },
+				],
+			),
+		);
+	}
+	if (kind === "check") {
+		return cloneCachedIcon("check", () =>
+			createSvgIcon(STROKE_ICON_ATTRS, [
+				{ name: "path", attributes: { d: "M20 6L9 17l-5-5" } },
+			]),
+		);
+	}
+	if (kind === "delete") {
+		return cloneCachedIcon("delete", () =>
+			createSvgIcon(STROKE_ICON_ATTRS, [
+				{ name: "path", attributes: { d: "M18 6L6 18M6 6l12 12" } },
+			]),
+		);
+	}
+	return cloneCachedIcon("more", () =>
+		createSvgIcon(
+			{
+				viewBox: "0 0 24 24",
+				fill: "currentColor",
+			},
+			[
+				{ name: "circle", attributes: { cx: "5", cy: "12", r: "2" } },
+				{ name: "circle", attributes: { cx: "12", cy: "12", r: "2" } },
+				{ name: "circle", attributes: { cx: "19", cy: "12", r: "2" } },
+			],
+		),
 	);
 }
 
@@ -31,57 +89,36 @@ function createItemActionButton({ action, className, title, icon }) {
 }
 
 function buildThumbPlaceholder(type) {
-	const icon = createSvgIcon(
-		{
-			viewBox: "0 0 24 24",
-			fill: "none",
-			stroke: "currentColor",
-			"stroke-width": "2",
-			"stroke-linecap": "round",
-			"stroke-linejoin": "round",
-		},
-		type === "video"
-			? [
-					{
-						name: "rect",
-						attributes: { x: "3", y: "6", width: "13", height: "12", rx: "2" },
-					},
-					{ name: "path", attributes: { d: "M16 10l5-3v10l-5-3z" } },
-				]
-			: type === "podcast"
+	const key = `thumb:${type}`;
+	const icon = cloneCachedIcon(key, () =>
+		createSvgIcon(
+			STROKE_ICON_ATTRS,
+			type === "video"
 				? [
-						{ name: "path", attributes: { d: "M12 18v3" } },
 						{
-							name: "path",
-							attributes: { d: "M8 11a4 4 0 118 0 4 4 0 01-8 0z" },
+							name: "rect",
+							attributes: {
+								x: "3",
+								y: "6",
+								width: "13",
+								height: "12",
+								rx: "2",
+							},
 						},
-						{ name: "path", attributes: { d: "M5 9a7 7 0 0114 0" } },
-						{ name: "path", attributes: { d: "M2 9a10 10 0 0120 0" } },
+						{ name: "path", attributes: { d: "M16 10l5-3v10l-5-3z" } },
 					]
-				: type === "pdf"
+				: type === "podcast"
 					? [
+							{ name: "path", attributes: { d: "M12 18v3" } },
 							{
 								name: "path",
-								attributes: {
-									d: "M14 2H7a2 2 0 00-2 2v16a2 2 0 002 2h10a2 2 0 002-2V7z",
-								},
+								attributes: { d: "M8 11a4 4 0 118 0 4 4 0 01-8 0z" },
 							},
-							{ name: "path", attributes: { d: "M14 2v5h5" } },
+							{ name: "path", attributes: { d: "M5 9a7 7 0 0114 0" } },
+							{ name: "path", attributes: { d: "M2 9a10 10 0 0120 0" } },
 						]
-					: type === "ebook"
+					: type === "pdf"
 						? [
-								{
-									name: "path",
-									attributes: { d: "M4 19.5A2.5 2.5 0 016.5 17H20" },
-								},
-								{
-									name: "path",
-									attributes: {
-										d: "M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z",
-									},
-								},
-							]
-						: [
 								{
 									name: "path",
 									attributes: {
@@ -89,9 +126,32 @@ function buildThumbPlaceholder(type) {
 									},
 								},
 								{ name: "path", attributes: { d: "M14 2v5h5" } },
-								{ name: "path", attributes: { d: "M9 13h6" } },
-								{ name: "path", attributes: { d: "M9 17h6" } },
-							],
+							]
+						: type === "ebook"
+							? [
+									{
+										name: "path",
+										attributes: { d: "M4 19.5A2.5 2.5 0 016.5 17H20" },
+									},
+									{
+										name: "path",
+										attributes: {
+											d: "M6.5 2H20v20H6.5A2.5 2.5 0 014 19.5v-15A2.5 2.5 0 016.5 2z",
+										},
+									},
+								]
+							: [
+									{
+										name: "path",
+										attributes: {
+											d: "M14 2H7a2 2 0 00-2 2v16a2 2 0 002 2h10a2 2 0 002-2V7z",
+										},
+									},
+									{ name: "path", attributes: { d: "M14 2v5h5" } },
+									{ name: "path", attributes: { d: "M9 13h6" } },
+									{ name: "path", attributes: { d: "M9 17h6" } },
+								],
+		),
 	);
 
 	const span = document.createElement("span");
@@ -101,61 +161,26 @@ function buildThumbPlaceholder(type) {
 	return span;
 }
 
-function getThumbIconSources(url) {
-	const parsedUrl = new URL(url);
-	return {
-		primary: `/api/image?url=${encodeURIComponent(`${parsedUrl.origin}/favicon.ico`)}`,
-		fallback: "",
-	};
-}
-
-function applyThumbIcon(img) {
-	const primary = img.dataset.iconPrimary || "";
-	const fallback = img.dataset.iconFallback || "";
-	const type = img.dataset.type || "article";
-	if (!primary) {
-		img.replaceWith(buildThumbPlaceholder(type));
-		return;
-	}
-
-	img.classList.remove("is-preview");
-	img.classList.add("is-icon");
-	img.onerror = () => {
-		if (fallback && img.src !== fallback) {
-			img.onerror = () => {
-				img.replaceWith(buildThumbPlaceholder(type));
-			};
-			img.src = fallback;
-			return;
-		}
-		img.replaceWith(buildThumbPlaceholder(type));
-	};
-	img.src = primary;
-}
-
 function buildThumbContent(type, url, previewImage) {
 	if (!URL.canParse(url)) return buildThumbPlaceholder(type);
 
 	const img = document.createElement("img");
-	const resolvedPreview = URL.canParse(previewImage || "") ? previewImage : "";
-	img.className = resolvedPreview
-		? "item-thumb is-preview"
-		: "item-thumb is-icon";
 	img.loading = "lazy";
 	img.decoding = "async";
 	img.alt = "";
 	img.setAttribute("aria-hidden", "true");
-	img.dataset.type = type;
-	const { primary, fallback } = getThumbIconSources(url);
-	img.dataset.iconPrimary = primary;
-	img.dataset.iconFallback = fallback;
-	if (resolvedPreview) {
-		img.onerror = () => {
-			applyThumbIcon(img);
-		};
-		img.src = `/api/image?url=${encodeURIComponent(resolvedPreview)}`;
+
+	const showSiteIcon = () => {
+		img.className = "item-thumb is-icon";
+		img.onerror = () => img.replaceWith(buildThumbPlaceholder(type));
+		img.src = `/api/image?url=${encodeURIComponent(`${new URL(url).origin}/favicon.ico`)}`;
+	};
+	if (URL.canParse(previewImage || "")) {
+		img.className = "item-thumb is-preview";
+		img.onerror = showSiteIcon;
+		img.src = `/api/image?url=${encodeURIComponent(previewImage)}`;
 	} else {
-		applyThumbIcon(img);
+		showSiteIcon();
 	}
 	return img;
 }
@@ -163,6 +188,19 @@ function buildThumbContent(type, url, previewImage) {
 export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 	// Checked once per render rather than once per item.
 	let useNewLayout = true;
+	let renderedDay = "";
+	let nodeCache = new WeakMap();
+
+	dom.itemsList?.addEventListener("click", (event) => {
+		const button = event.target.closest("[data-filter-type]");
+		if (!button || !dom.itemsList?.contains(button)) return;
+		event.stopPropagation();
+		const filterType = button.dataset.filterType;
+		const filterValue = button.dataset.filterValue || "";
+		if (!filterType || !filterValue) return;
+		if (event.shiftKey) onToggleExclude(filterType, filterValue);
+		else onToggleInclude(filterType, filterValue);
+	});
 
 	function createItemElement(item) {
 		const article = document.createElement("article");
@@ -205,13 +243,10 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 		const domain = document.createElement("button");
 		domain.type = "button";
 		domain.className = "item-domain item-filter-btn";
+		domain.dataset.filterType = "domain";
+		domain.dataset.filterValue = domainValue;
 		domain.textContent = domainValue;
 		domain.title = "Filter by domain · Shift+click to exclude";
-		domain.addEventListener("click", (event) => {
-			event.stopPropagation();
-			if (event.shiftKey) onToggleExclude("domain", domainValue);
-			else onToggleInclude("domain", domainValue);
-		});
 		meta.appendChild(domain);
 
 		if (
@@ -229,13 +264,10 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 			const author = document.createElement("button");
 			author.type = "button";
 			author.className = "item-author item-filter-btn";
+			author.dataset.filterType = "author";
+			author.dataset.filterValue = item.author;
 			author.textContent = item.author;
 			author.title = "Filter by author · Shift+click to exclude";
-			author.addEventListener("click", (event) => {
-				event.stopPropagation();
-				if (event.shiftKey) onToggleExclude("author", item.author);
-				else onToggleInclude("author", item.author);
-			});
 			meta.appendChild(author);
 		}
 
@@ -244,28 +276,14 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 			highlights.className = "item-has-highlights";
 			highlights.title = `${item.highlight_count} highlight${item.highlight_count > 1 ? "s" : ""}`;
 			highlights.append(
-				createSvgIcon(
-					{
-						viewBox: "0 0 24 24",
-						fill: "none",
-						stroke: "currentColor",
-						"stroke-width": "2",
-						width: "12",
-						height: "12",
-					},
-					[
-						{ name: "path", attributes: { d: "M12 2L2 7l10 5 10-5-10-5z" } },
-						{ name: "path", attributes: { d: "M2 17l10 5 10-5" } },
-						{ name: "path", attributes: { d: "M2 12l10 5 10-5" } },
-					],
-				),
+				getActionIcon("highlight"),
 				document.createTextNode(` ${item.highlight_count}`),
 			);
 			meta.appendChild(highlights);
 		}
 
 		if (Array.isArray(item.tags)) {
-			item.tags.forEach((tag) => {
+			for (const tag of item.tags) {
 				const tagButton = document.createElement("button");
 				tagButton.type = "button";
 				tagButton.className = "item-tag";
@@ -273,7 +291,7 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 				tagButton.dataset.tag = tag;
 				tagButton.textContent = `#${tag}`;
 				meta.appendChild(tagButton);
-			});
+			}
 		}
 
 		right.append(title, meta);
@@ -290,33 +308,13 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 				action: "toggle-read",
 				className: item.is_read ? "btn-action is-read" : "btn-action",
 				title: item.is_read ? "Mark unread" : "Mark read",
-				icon: createSvgIcon(
-					{
-						viewBox: "0 0 24 24",
-						fill: "none",
-						stroke: "currentColor",
-						"stroke-width": "2",
-						"stroke-linecap": "round",
-						"stroke-linejoin": "round",
-					},
-					[{ name: "path", attributes: { d: "M20 6L9 17l-5-5" } }],
-				),
+				icon: getActionIcon("check"),
 			}),
 			createItemActionButton({
 				action: "delete-item",
 				className: "btn-action btn-delete",
 				title: "Delete",
-				icon: createSvgIcon(
-					{
-						viewBox: "0 0 24 24",
-						fill: "none",
-						stroke: "currentColor",
-						"stroke-width": "2",
-						"stroke-linecap": "round",
-						"stroke-linejoin": "round",
-					},
-					[{ name: "path", attributes: { d: "M18 6L6 18M6 6l12 12" } }],
-				),
+				icon: getActionIcon("delete"),
 			}),
 		);
 
@@ -324,17 +322,7 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 			action: "open-menu",
 			className: "btn-more",
 			title: "More options",
-			icon: createSvgIcon(
-				{
-					viewBox: "0 0 24 24",
-					fill: "currentColor",
-				},
-				[
-					{ name: "circle", attributes: { cx: "5", cy: "12", r: "2" } },
-					{ name: "circle", attributes: { cx: "12", cy: "12", r: "2" } },
-					{ name: "circle", attributes: { cx: "19", cy: "12", r: "2" } },
-				],
-			),
+			icon: getActionIcon("more"),
 		});
 
 		actions.append(actionRow, moreButton);
@@ -352,6 +340,31 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 
 		article.append(content, actions);
 		return article;
+	}
+
+	function getOrCreateItemElement(item) {
+		let element = nodeCache.get(item);
+		if (!element) {
+			element = createItemElement(item);
+			nodeCache.set(item, element);
+		}
+		return element;
+	}
+
+	/** Drops cached rows when the layout changes or "Today" becomes "Yesterday". */
+	function syncLayout() {
+		const nextLayout = !isMobilePwa();
+		const today = new Date().toDateString();
+		if (nextLayout === useNewLayout && today === renderedDay) return;
+		useNewLayout = nextLayout;
+		renderedDay = today;
+		nodeCache = new WeakMap();
+	}
+
+	function invalidateItem(item) {
+		if (item && typeof item === "object") {
+			nodeCache.delete(item);
+		}
 	}
 
 	function renderItems(items, { empty = false } = {}) {
@@ -379,20 +392,29 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 			return;
 		}
 
-		useNewLayout = !isMobilePwa();
-		dom.itemsList.replaceChildren(...items.map(createItemElement));
+		syncLayout();
+
+		const fragment = document.createDocumentFragment();
+		for (const item of items) {
+			fragment.appendChild(getOrCreateItemElement(item));
+		}
+		dom.itemsList.replaceChildren(fragment);
 	}
 
 	function updateItem(item) {
 		const existing = dom.itemsList?.querySelector(
 			`.item[data-id="${Number(item.id)}"]`,
 		);
-		if (!existing) return;
-		useNewLayout = !isMobilePwa();
+		if (!existing) {
+			invalidateItem(item);
+			return;
+		}
+		syncLayout();
 		const focusedAction = existing.contains(document.activeElement)
 			? document.activeElement.dataset?.action
 			: null;
 		const next = createItemElement(item);
+		nodeCache.set(item, next);
 		existing.replaceWith(next);
 		// Keep keyboard focus on the same control after the row is rebuilt.
 		if (focusedAction)
@@ -450,6 +472,7 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 	}
 
 	return {
+		invalidateItem,
 		renderItems,
 		updateItem,
 		renderTagOptions,

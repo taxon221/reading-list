@@ -1,3 +1,5 @@
+import { showToast } from "./toast.js";
+
 const byId = (id) => document.getElementById(id);
 
 export const state = {
@@ -24,7 +26,6 @@ export const state = {
 	pendingTags: [],
 	editTags: [],
 	fetchedMeta: null,
-	isFetching: false,
 	fetchTimeout: null,
 	currentDropdownItemId: null,
 	currentDropdownItemUrl: null,
@@ -574,11 +575,15 @@ export function initAuthUi() {
 	dom.accountAction?.addEventListener("click", async (event) => {
 		if (state.authUi.authMode === "app") {
 			event.preventDefault();
-			await fetch("/api/auth/logout", {
+			const response = await fetch("/api/auth/logout", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: "{}",
-			});
+			}).catch(() => null);
+			if (!response?.ok) {
+				showToast("Couldn't sign out. Please try again.", { type: "error" });
+				return;
+			}
 			localStorage.setItem("reading-account-event", String(Date.now()));
 			window.dispatchEvent(new Event("reading:signout"));
 			window.location.assign("/#signin");

@@ -2,6 +2,8 @@ node_modules
 data
 backups
 ios_composer
+.playwright-mcp
+*.png
 public/static/vendor
 *.db
 *.db-journal

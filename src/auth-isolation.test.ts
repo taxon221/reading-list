@@ -214,6 +214,82 @@ describe("auth and user isolation", () => {
 		expect(item.notes).toBe("Keep this note");
 	});
 
+	test("keeps notes and tags when an edit leaves them out", async () => {
+		const send = (path: string, method: string, body: unknown) =>
+			apiJson<{ id: number }>(
+				path,
+				{
+					method,
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(body),
+				},
+				bootstrapAdminEmail,
+			);
+		const url = "https://example.com/edited";
+		const { id } = await send("/api/items", "POST", {
+			url,
+			title: "Before",
+			notes: "Written in the iOS app",
+			tags: ["kept"],
+		});
+		const read = () =>
+			apiJson<{ title: string; notes: string; tags: string[] }>(
+				`/api/items/${id}`,
+				{},
+				bootstrapAdminEmail,
+			);
+
+		// The web edit dialog sends no notes field.
+		await send(`/api/items/${id}`, "PUT", { url, title: "After" });
+		expect(await read()).toMatchObject({
+			title: "After",
+			notes: "Written in the iOS app",
+			tags: ["kept"],
+		});
+
+		await send(`/api/items/${id}`, "PUT", { url, notes: "", tags: [] });
+		expect(await read()).toMatchObject({ title: "After", notes: "", tags: [] });
+	});
+
+	test("compresses article content and never serves a stale or mismatched cached list", async () => {
+		const send = (path: string, method: string, body: unknown) =>
+			api(
+				path,
+				{
+					method,
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify(body),
+				},
+				bootstrapAdminEmail,
+			);
+		const url = "https://example.com/long";
+		await send("/api/items", "POST", { url, title: "Long", tags: ["a|b"] });
+		const [item] = await apiJson<ItemResponse[]>(
+			"/api/items",
+			{},
+			bootstrapAdminEmail,
+		);
+		db.query(
+			"INSERT INTO article_snapshots (item_id,url,title,byline,excerpt,content) VALUES (?,?,'Long','','',?)",
+		).run(item.id, url, "<p>words</p>".repeat(2000));
+		const content = await api(
+			`/api/items/${item.id}/content`,
+			{ headers: { "Accept-Encoding": "gzip" } },
+			bootstrapAdminEmail,
+		);
+		expect(content.headers.get("content-encoding")).toBe("gzip");
+		expect((await content.arrayBuffer()).byteLength).toBeLessThan(5000);
+
+		const list = (query: string) =>
+			apiJson<ItemResponse[]>(`/api/items?${query}`, {}, bootstrapAdminEmail);
+		expect(await list("tags=a%7Cb&types=article")).toHaveLength(1);
+		expect(await list("tags=a&exclude_tags=b%7C&types=article")).toHaveLength(
+			0,
+		);
+		await send(`/api/items/${item.id}`, "PATCH", { title: "Renamed" });
+		expect((await list("tags=a%7Cb&types=article"))[0].title).toBe("Renamed");
+	});
+
 	test("answers malformed item bodies with 400 and treats null text as empty", async () => {
 		const send = (path: string, method: string, body: string) =>
 			api(
@@ -623,6 +699,45 @@ describe("auth and user isolation", () => {
 			]);
 			expect(items[0]?.tags.sort()).toEqual(["newsletter", "rss"]);
 		} finally {
+			feedServer.close();
+		}
+	});
+
+	test("refreshes only feeds that are due and leaves broken ones for the next round", async () => {
+		const { refreshDueFeeds } = await import("./server/rss-import");
+		let requests = 0;
+		const feedServer = createServer((req, res) => {
+			requests++;
+			if (req.url !== "/feed") return void res.writeHead(500).end();
+			res.end(
+				`<feed><title>Atom</title><entry><id>1</id><title>Clip</title><link href="https://www.youtube.com/watch?v=abc"/></entry></feed>`,
+			);
+		});
+		await new Promise<void>((resolve) =>
+			feedServer.listen(0, "127.0.0.1", resolve),
+		);
+		const warn = console.warn;
+		console.warn = () => {};
+		try {
+			const { port } = feedServer.address() as { port: number };
+			const add = db.query(
+				"INSERT INTO rss_subscriptions (user_id, feed_url, last_checked_at, created_at) VALUES (1, ?, datetime('now', ?), datetime('now', ?))",
+			);
+			const base = `http://127.0.0.1:${port}`;
+			add.run(`${base}/broken`, "-2 hours", "-1 day");
+			add.run(`${base}/feed`, "-2 hours", "-1 day");
+			add.run(`${base}/feed?recent`, "-5 minutes", "-1 day");
+			// Still being added: its existing posts are not marked as seen yet.
+			add.run(`${base}/feed?new`, null, "-1 minute");
+
+			expect(await refreshDueFeeds(60)).toEqual({ checked: 2, imported: 1 });
+			expect(requests).toBe(2);
+			expect(await refreshDueFeeds(60)).toEqual({ checked: 0, imported: 0 });
+			expect(db.query("SELECT title, type FROM items").all()).toEqual([
+				{ title: "Clip", type: "video" },
+			]);
+		} finally {
+			console.warn = warn;
 			feedServer.close();
 		}
 	});

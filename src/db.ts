@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { createEnhancementsSchema } from "./server/enhancements-schema";
 import { existsSync, mkdirSync } from "node:fs";
+import { defaultDisplayName, normalizeEmail } from "./identity";
 
 export const dataDir = Bun.env.DATA_DIR || "./data";
 if (!existsSync(dataDir)) {
@@ -13,6 +14,20 @@ export const db = new Database(`${dataDir}/reading-list.db`);
 db.exec("PRAGMA journal_mode = WAL");
 db.exec("PRAGMA synchronous = NORMAL");
 db.exec("PRAGMA busy_timeout = 5000");
+db.exec("PRAGMA temp_store = MEMORY");
+db.exec("PRAGMA cache_size = -16000");
+db.exec("PRAGMA mmap_size = 268435456");
+
+const changesQuery = db.query("SELECT total_changes() AS count");
+const dataVersionQuery = db.query("PRAGMA data_version");
+
+/** Returns a stamp that changes whenever this or another process writes to SQLite. */
+export function dbStamp(): string {
+	const changes = (changesQuery.get() as { count: number }).count;
+	const version = (dataVersionQuery.get() as { data_version: number })
+		.data_version;
+	return `${version}:${changes}`;
+}
 
 type TableColumn = {
 	name: string;
@@ -45,15 +60,6 @@ function getTableSql(table: string): string {
 		)
 		.get(table) as { sql: string } | undefined;
 	return row?.sql || "";
-}
-
-function normalizeEmail(value: string | undefined | null): string {
-	return (value || "").trim().toLowerCase();
-}
-
-function defaultDisplayName(email: string): string {
-	const localPart = email.split("@")[0]?.trim();
-	return localPart || email;
 }
 
 function getBootstrapAdminEmail(): string {

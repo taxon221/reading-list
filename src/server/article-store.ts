@@ -1,8 +1,8 @@
-import createDOMPurify from "dompurify";
-import { JSDOM } from "jsdom";
+import type { DOMPurify } from "dompurify";
 import { db } from "../db";
 import {
 	extractArticleContent,
+	loadJsdom,
 	withRemoteResponse,
 	readResponseText,
 	parsePreviewImage,
@@ -10,6 +10,19 @@ import {
 	fetchRemoteMetadata,
 } from "./content-utils";
 import { getOwnedItem } from "./item-store";
+
+let cachedPurifier: DOMPurify | undefined;
+
+function getPurifier(): DOMPurify {
+	if (!cachedPurifier) {
+		const { JSDOM } = loadJsdom();
+		const createDOMPurify = require("dompurify") as (
+			window: unknown,
+		) => DOMPurify;
+		cachedPurifier = createDOMPurify(new JSDOM("").window);
+	}
+	return cachedPurifier;
+}
 export type Snapshot = {
 	item_id: number;
 	url: string;
@@ -21,8 +34,7 @@ export type Snapshot = {
 };
 const inFlight = new Map<string, Promise<Snapshot | null>>();
 function parseCleanArticle(content: string, sourceUrl: string) {
-	const window = new JSDOM("").window;
-	const purifier = createDOMPurify(window);
+	const purifier = getPurifier();
 	const body = purifier.sanitize(content, {
 		RETURN_DOM: true,
 		USE_PROFILES: { html: true },
@@ -68,9 +80,7 @@ function parseCleanArticle(content: string, sourceUrl: string) {
 		a.target = "_blank";
 		a.rel = "noopener noreferrer";
 	}
-	const result = { content: body.innerHTML, text: body.textContent || "" };
-	window.close();
-	return result;
+	return { content: body.innerHTML, text: body.textContent || "" };
 }
 export function cleanArticle(content: string, sourceUrl: string) {
 	return parseCleanArticle(content, sourceUrl).content;

@@ -2,16 +2,13 @@ import { dom, state } from "./shared.js";
 import { getReaderFontSize } from "./reader-font.js";
 import {
 	clampProgressRatio,
+	createNode,
 	createSvgIcon,
+	escapeHtml,
 	getAuthorizedItemUrl,
+	getIframeDocument,
 	withTimeout,
 } from "./utils.js";
-
-function createReaderNode(html) {
-	const template = document.createElement("template");
-	template.innerHTML = html.trim();
-	return template.content.firstElementChild;
-}
 
 function destroyReaderResource(instance) {
 	if (!instance || typeof instance.destroy !== "function") return;
@@ -64,7 +61,7 @@ export function showReaderError(
 	if (dom.readerProgress) {
 		dom.readerProgress.style.display = "none";
 	}
-	const wrapper = createReaderNode('<div class="reader-error"></div>');
+	const wrapper = createNode('<div class="reader-error"></div>');
 
 	const icon = createSvgIcon(
 		{
@@ -85,14 +82,12 @@ export function showReaderError(
 		],
 	);
 
-	const messageEl = createReaderNode("<p></p>");
+	const messageEl = createNode("<p></p>");
 	messageEl.textContent = message;
 
-	const actionsWrap = createReaderNode(
-		'<div class="reader-error-actions"></div>',
-	);
+	const actionsWrap = createNode('<div class="reader-error-actions"></div>');
 	if (includeOpenOriginal) {
-		const link = createReaderNode('<a class="header-link"></a>');
+		const link = createNode('<a class="header-link"></a>');
 		const authorizedUrl = getAuthorizedItemUrl(url);
 		if (URL.canParse(authorizedUrl, window.location.origin)) {
 			const parsedUrl = new URL(authorizedUrl, window.location.origin);
@@ -108,7 +103,7 @@ export function showReaderError(
 
 	for (const action of actions) {
 		if (!action?.label || typeof action.onClick !== "function") continue;
-		const button = createReaderNode(
+		const button = createNode(
 			'<button type="button" class="header-link"></button>',
 		);
 		button.textContent = action.label;
@@ -149,7 +144,7 @@ export function resetEpubReader() {
 }
 
 export function createReaderLoadingState() {
-	const wrapper = createReaderNode(
+	const wrapper = createNode(
 		'<div class="reader-loading"><div class="reader-spinner"></div><p>Loading content...</p></div>',
 	);
 	return wrapper;
@@ -166,7 +161,7 @@ export function createVideoIframe(src, allow = "") {
 export function createEpubShell() {
 	const chevron = (direction) =>
 		`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="${direction === "left" ? "15 18 9 12 15 6" : "9 18 15 12 9 6"}"></polyline></svg>`;
-	const wrapper = createReaderNode(`
+	const wrapper = createNode(`
     <div class="ebook-reader">
       <button type="button" class="ebook-nav ebook-nav-prev" id="ebook-prev" aria-label="Previous page" title="Previous page (←)">${chevron("left")}</button>
       <div class="ebook-page" id="ebook-page">
@@ -188,22 +183,12 @@ export function createEpubShell() {
 	};
 }
 
-function escapeReaderHtml(value) {
-	return String(value || "")
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&#39;");
-}
-
 export function buildParsedArticleDocument(data) {
 	const theme = getArticleReaderTheme();
-	const { isDark, background, text, muted, accent, rule, quote, highlight } =
-		theme;
+	const { isDark, background, text, muted, accent, rule, quote } = theme;
 	const fontSize = getReaderFontSize();
-	const title = escapeReaderHtml(data.title || "");
-	const byline = escapeReaderHtml(data.byline || "");
+	const title = escapeHtml(data.title || "");
+	const byline = escapeHtml(data.byline || "");
 	const content = data.content || "";
 
 	return `<!DOCTYPE html>
@@ -214,7 +199,7 @@ export function buildParsedArticleDocument(data) {
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>${title || "Article"}</title>
     <style>
-      :root{color-scheme:${isDark ? "dark" : "light"};--rl-reader-bg:${background};--rl-reader-text:${text};--rl-reader-muted:${muted};--rl-reader-accent:${accent};--rl-reader-rule:${rule};--rl-reader-quote:${quote};--rl-reader-highlight:${highlight};--rl-reader-font-size:${fontSize}px}
+      :root{color-scheme:${isDark ? "dark" : "light"};--rl-reader-bg:${background};--rl-reader-text:${text};--rl-reader-muted:${muted};--rl-reader-accent:${accent};--rl-reader-rule:${rule};--rl-reader-quote:${quote};--rl-reader-font-size:${fontSize}px}
       html{background:var(--rl-reader-bg)}
       body{margin:0 auto;padding:max(96px, calc(64px + env(safe-area-inset-top))) max(20px, env(safe-area-inset-right)) max(120px, calc(80px + env(safe-area-inset-bottom))) max(20px, env(safe-area-inset-left));max-width:44rem;background:var(--rl-reader-bg);color:var(--rl-reader-text);font-family:"Iowan Old Style","Palatino Linotype","Book Antiqua",Georgia,serif;font-size:var(--rl-reader-font-size,20px);line-height:1.78;letter-spacing:.01em;-webkit-text-size-adjust:100%;text-size-adjust:100%}
       .rl-reader-header{margin:0 0 2.6rem;padding-bottom:1.4rem;border-bottom:1px solid var(--rl-reader-rule)}
@@ -228,7 +213,6 @@ export function buildParsedArticleDocument(data) {
       blockquote{margin-inline:0;padding:.2rem 1rem;border-left:3px solid var(--rl-reader-accent);background:var(--rl-reader-quote);border-radius:0 14px 14px 0}
       table{width:100%;border-collapse:collapse;display:block;overflow-x:auto}
       hr{border:0;border-top:1px solid var(--rl-reader-rule);margin:2rem 0}
-      span.reader-highlight{background:var(--rl-reader-highlight);border-radius:.25em;padding:.04em .02em}
     </style>
   </head>
   <body>
@@ -309,45 +293,27 @@ export function getArticleReaderTheme() {
 		accent: isDark ? "#60a5fa" : "#2563eb",
 		rule: isDark ? "#2d2d2d" : "#d8dde3",
 		quote: isDark ? "rgba(59,130,246,0.14)" : "rgba(59,130,246,0.08)",
-		highlight: isDark ? "rgba(96,165,250,0.3)" : "rgba(59,130,246,0.22)",
 	};
 }
 
 export function syncOpenArticleTheme() {
 	const iframe = state.readerIframe;
-	const doc =
-		iframe?.contentDocument || iframe?.contentWindow?.document || null;
+	const doc = getIframeDocument(iframe);
 	if (!doc?.documentElement) return;
 	if (doc.documentElement.dataset.readerKind !== "parsed-article") return;
 
 	const theme = getArticleReaderTheme();
 	iframe.style.background = theme.background;
 
-	if (typeof iframe.contentWindow?.__readingListSetTheme === "function") {
-		iframe.contentWindow.__readingListSetTheme(theme);
-	} else {
-		doc.documentElement.style.colorScheme = theme.isDark ? "dark" : "light";
-		doc.documentElement.style.setProperty("--rl-reader-bg", theme.background);
-		doc.documentElement.style.setProperty("--rl-reader-text", theme.text);
-		doc.documentElement.style.setProperty("--rl-reader-muted", theme.muted);
-		doc.documentElement.style.setProperty("--rl-reader-accent", theme.accent);
-		doc.documentElement.style.setProperty("--rl-reader-rule", theme.rule);
-		doc.documentElement.style.setProperty("--rl-reader-quote", theme.quote);
-		doc.documentElement.style.setProperty(
-			"--rl-reader-highlight",
-			theme.highlight,
-		);
-	}
-
-	const fontSize = getReaderFontSize();
-	if (typeof iframe.contentWindow?.__readingListSetFontSize === "function") {
-		iframe.contentWindow.__readingListSetFontSize(fontSize);
-	} else {
-		doc.documentElement.style.setProperty(
-			"--rl-reader-font-size",
-			`${fontSize}px`,
-		);
-	}
+	const { style } = doc.documentElement;
+	style.colorScheme = theme.isDark ? "dark" : "light";
+	style.setProperty("--rl-reader-bg", theme.background);
+	style.setProperty("--rl-reader-text", theme.text);
+	style.setProperty("--rl-reader-muted", theme.muted);
+	style.setProperty("--rl-reader-accent", theme.accent);
+	style.setProperty("--rl-reader-rule", theme.rule);
+	style.setProperty("--rl-reader-quote", theme.quote);
+	style.setProperty("--rl-reader-font-size", `${getReaderFontSize()}px`);
 }
 
 function getPdfReaderTheme() {

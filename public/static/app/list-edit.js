@@ -293,7 +293,9 @@ export function createListEditing({ app, loadItems, loadTags, filterByTag }) {
 		if (Number(state.currentReaderId) === id) {
 			const nextTitle = payload.title || payload.url;
 			if (dom.readerTitle) dom.readerTitle.textContent = nextTitle;
-			document.title = nextTitle ? `${nextTitle} · Reading List` : "Reading List";
+			document.title = nextTitle
+				? `${nextTitle} · Reading List`
+				: "Reading List";
 		}
 		closeEditModal();
 		loadItems();

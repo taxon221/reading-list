@@ -26,6 +26,19 @@ async function fetchMetadata(url) {
 	return response.json();
 }
 
+const submitLabel = () => (state.addMode === "rss" ? "Add RSS feed" : "Add");
+
+let metadataLookup = 0;
+
+/** Stops a lookup that hasn't finished, so it can't touch a later form. */
+function cancelMetadataLookup() {
+	metadataLookup++;
+	clearTimeout(state.fetchTimeout);
+	if (!dom.submitBtn?.hasAttribute("aria-busy")) return;
+	dom.submitBtn.removeAttribute("aria-busy");
+	dom.submitBtn.textContent = submitLabel();
+}
+
 function clearPendingUploadFile() {
 	state.pendingUploadFile = null;
 	if (dom.addFileSummary) {
@@ -89,11 +102,12 @@ function configureAddModal(mode) {
 		dom.addFilePicker.style.display = isFile ? "inline-flex" : "none";
 	if (dom.addFileSummary)
 		dom.addFileSummary.hidden = !isFile || !state.pendingUploadFile;
-	if (dom.submitBtn) dom.submitBtn.textContent = isRss ? "Add RSS feed" : "Add";
+	if (dom.submitBtn) dom.submitBtn.textContent = submitLabel();
 	if (dom.typeSelect && mode === "link") dom.typeSelect.value = "article";
 }
 
 function closeAddModal() {
+	cancelMetadataLookup();
 	if (!dom.addModal) return;
 	dom.addModal.style.display = "none";
 	document.body.classList.remove("modal-open");
@@ -431,7 +445,8 @@ function initFileInputs() {
 function initMetadataLookup() {
 	dom.urlInput?.addEventListener("input", (event) => {
 		const url = event.target.value.trim();
-		if (state.fetchTimeout) clearTimeout(state.fetchTimeout);
+		cancelMetadataLookup();
+		const lookup = metadataLookup;
 		state.fetchedMeta = null;
 
 		if (url && state.pendingUploadFile) {
@@ -453,12 +468,12 @@ function initMetadataLookup() {
 		const initialAuthor = dom.authorInput?.value || "";
 		const initialType = dom.typeSelect?.value || "article";
 		state.fetchTimeout = setTimeout(async () => {
-			state.isFetching = true;
 			if (dom.submitBtn) {
 				dom.submitBtn.textContent = "Fetching details…";
 				dom.submitBtn.setAttribute("aria-busy", "true");
 			}
-			const meta = await fetchMetadata(url);
+			const meta = await fetchMetadata(url).catch(() => null);
+			if (lookup !== metadataLookup) return;
 			if (meta && dom.urlInput?.value.trim() === url) {
 				state.fetchedMeta = meta;
 				if (dom.titleInput?.value === initialTitle) {
@@ -471,12 +486,7 @@ function initMetadataLookup() {
 					dom.typeSelect.value = meta.type || "article";
 				}
 			}
-			state.isFetching = false;
-			if (dom.submitBtn) {
-				dom.submitBtn.textContent =
-					state.addMode === "rss" ? "Add RSS feed" : "Add";
-				dom.submitBtn.removeAttribute("aria-busy");
-			}
+			cancelMetadataLookup();
 		}, 300);
 	});
 }
@@ -502,6 +512,7 @@ async function submitItemForm(app, event) {
 	if (!url) return;
 
 	if (!dom.submitBtn) return;
+	cancelMetadataLookup();
 	dom.submitBtn.disabled = true;
 	dom.submitBtn.textContent = "Adding...";
 
@@ -572,8 +583,7 @@ async function submitItemForm(app, event) {
 		);
 	} finally {
 		dom.submitBtn.disabled = false;
-		dom.submitBtn.textContent =
-			state.addMode === "rss" ? "Add RSS feed" : "Add";
+		dom.submitBtn.textContent = submitLabel();
 	}
 }
 

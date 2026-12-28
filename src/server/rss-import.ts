@@ -1,11 +1,16 @@
 import { db } from "../db";
 import {
-	decodeHtmlEntities,
+	detectType,
 	readResponseText,
 	withRemoteResponse,
 } from "./content-utils";
 import { canonicalItemUrl, findDuplicateItem } from "./article-store";
 import { attachTagsToItem } from "./item-store";
+import {
+	type ParsedFeed,
+	type ParsedFeedItem,
+	parseRssFeed,
+} from "./rss-parser";
 
 export type RssSubscriptionRow = {
 	id: number;
@@ -17,21 +22,7 @@ export type RssSubscriptionRow = {
 	created_at: string;
 };
 
-type ParsedFeedItem = {
-	externalId: string;
-	url: string;
-	title: string;
-	author: string;
-	publishedAt: string;
-};
-
-type ParsedFeed = {
-	title: string;
-	siteUrl: string;
-	items: ParsedFeedItem[];
-};
-
-export type RssImportResult = {
+type RssImportResult = {
 	imported: number;
 	skipped: number;
 	feedTitle: string;
@@ -39,58 +30,6 @@ export type RssImportResult = {
 };
 
 const DEFAULT_RSS_TAGS = ["Newsletter", "rss"];
-
-function decodeXml(value: string): string {
-	// CDATA sections are literal text; only decode entities outside them.
-	return value
-		.split(/(<!\[CDATA\[[\s\S]*?\]\]>)/)
-		.map((part) =>
-			part.startsWith("<![CDATA[")
-				? part.slice(9, -3)
-				: decodeHtmlEntities(part),
-		)
-		.join("")
-		.trim();
-}
-
-function stripTags(value: string): string {
-	return value.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-}
-
-function readTag(xml: string, tagName: string): string {
-	const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const match = xml.match(new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`, "i"));
-	return match ? stripTags(decodeXml(match[1] || "")) : "";
-}
-
-function readChannelLink(channelXml: string): string {
-	const atomLink = channelXml.match(/<atom:link[^>]+href=["']([^"']+)["'][^>]*rel=["']alternate["'][^>]*>/i);
-	if (atomLink?.[1]) return decodeXml(atomLink[1]);
-	return readTag(channelXml, "link");
-}
-
-export function parseRssFeed(xml: string): ParsedFeed {
-	const channelMatch = xml.match(/<channel(?:\s[^>]*)?>([\s\S]*?)<\/channel>/i);
-	const channelXml = channelMatch?.[1] || xml;
-	const title = readTag(channelXml, "title");
-	const siteUrl = readChannelLink(channelXml);
-	const items: ParsedFeedItem[] = [];
-	const itemMatches = channelXml.matchAll(/<item(?:\s[^>]*)?>([\s\S]*?)<\/item>/gi);
-
-	for (const match of Array.from(itemMatches)) {
-		const itemXml = match[1] || "";
-		const url = readTag(itemXml, "link");
-		const title = readTag(itemXml, "title") || url;
-		const guid = readTag(itemXml, "guid");
-		const author = readTag(itemXml, "dc:creator") || readTag(itemXml, "author");
-		const publishedAt = readTag(itemXml, "pubDate") || readTag(itemXml, "published");
-		const externalId = guid || url;
-		if (!url || !externalId) continue;
-		items.push({ externalId, url, title, author, publishedAt });
-	}
-
-	return { title, siteUrl, items };
-}
 
 async function fetchFeed(feedUrl: string): Promise<ParsedFeed> {
 	const feed = await withRemoteResponse(
@@ -101,15 +40,15 @@ async function fetchFeed(feedUrl: string): Promise<ParsedFeed> {
 			timeoutMs: 15000,
 			headers: { "User-Agent": "ReadingListRSS/1.0" },
 		},
-		async (response) => {
+		async (response, finalUrl) => {
 			if (!response.ok) {
 				throw new Error(`Feed returned HTTP ${response.status}`);
 			}
 			const xml = await readResponseText(response, 5 * 1024 * 1024);
-			if (!/<(?:rss|channel)(?:\s|>)/i.test(xml)) {
-				throw new Error("URL did not return an RSS feed");
+			if (!/<(?:rss|channel|feed|rdf:RDF)(?:\s|>)/i.test(xml)) {
+				throw new Error("URL did not return an RSS or Atom feed");
 			}
-			return parseRssFeed(xml);
+			return parseRssFeed(xml, finalUrl);
 		},
 	);
 	if (!feed) throw new Error("Feed URL is not allowed");
@@ -133,14 +72,22 @@ export async function initializeRssSubscription(
 			"INSERT OR IGNORE INTO rss_subscription_seen (subscription_id, external_id, published_at) VALUES (?, ?, ?)",
 		);
 		for (const feedItem of feed.items) {
-			insertSeen.run(subscription.id, feedItem.externalId, feedItem.publishedAt);
+			insertSeen.run(
+				subscription.id,
+				feedItem.externalId,
+				feedItem.publishedAt,
+			);
 		}
 		db.query(
 			"UPDATE rss_subscriptions SET title = COALESCE(NULLIF(title, ''), ?), site_url = COALESCE(NULLIF(site_url, ''), ?), last_checked_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?",
 		).run(feed.title, feed.siteUrl, subscription.id, subscription.user_id);
 	});
 	initSeen();
-	return { feedTitle: feed.title, siteUrl: feed.siteUrl, seen: feed.items.length };
+	return {
+		feedTitle: feed.title,
+		siteUrl: feed.siteUrl,
+		seen: feed.items.length,
+	};
 }
 
 export async function importRssSubscription(
@@ -154,7 +101,7 @@ export async function importRssSubscription(
 		"INSERT OR IGNORE INTO rss_subscription_seen (subscription_id, external_id, published_at) VALUES (?, ?, ?)",
 	);
 	const insertItem = db.query(
-		"INSERT INTO items (user_id, url, title, author, type) VALUES (?, ?, ?, ?, 'article')",
+		"INSERT INTO items (user_id, url, title, author, type) VALUES (?, ?, ?, ?, ?)",
 	);
 	const importItem = (feedItem: ParsedFeedItem) => {
 		insertSeen.run(subscription.id, feedItem.externalId, feedItem.publishedAt);
@@ -167,8 +114,13 @@ export async function importRssSubscription(
 			url,
 			feedItem.title,
 			feedItem.author,
+			detectType(url),
 		);
-		attachTagsToItem(result.lastInsertRowid, subscription.user_id, DEFAULT_RSS_TAGS);
+		attachTagsToItem(
+			result.lastInsertRowid,
+			subscription.user_id,
+			DEFAULT_RSS_TAGS,
+		);
 		return true;
 	};
 
@@ -193,10 +145,17 @@ export async function importRssSubscription(
 	return { imported, skipped, feedTitle: feed.title, siteUrl: feed.siteUrl };
 }
 
-export async function importAllRssSubscriptions() {
-	const subscriptions = db
-		.query("SELECT * FROM rss_subscriptions ORDER BY id")
-		.all() as RssSubscriptionRow[];
+/** Refreshes one user's feeds, or everyone's when no user is given. */
+export async function importAllRssSubscriptions(userId?: number) {
+	const subscriptions = (
+		userId === undefined
+			? db.query("SELECT * FROM rss_subscriptions ORDER BY id").all()
+			: db
+					.query(
+						"SELECT * FROM rss_subscriptions WHERE user_id = ? ORDER BY id",
+					)
+					.all(userId)
+	) as RssSubscriptionRow[];
 	const results = [];
 	for (const subscription of subscriptions) {
 		try {
@@ -214,4 +173,54 @@ export async function importAllRssSubscriptions() {
 		}
 	}
 	return results;
+}
+
+/**
+ * Refreshes every feed last checked more than `minutes` ago. Feeds still being
+ * added have no check time yet, so their creation time counts instead.
+ */
+export async function refreshDueFeeds(minutes: number) {
+	const due = db
+		.query(
+			`SELECT * FROM rss_subscriptions
+			 WHERE COALESCE(last_checked_at, created_at) <= datetime('now', ?)
+			 ORDER BY id`,
+		)
+		.all(`-${minutes} minutes`) as RssSubscriptionRow[];
+	const markChecked = db.query(
+		"UPDATE rss_subscriptions SET last_checked_at = CURRENT_TIMESTAMP WHERE id = ?",
+	);
+	let imported = 0;
+	for (const subscription of due) {
+		// Marked before fetching, so a broken feed waits its turn like the rest.
+		markChecked.run(subscription.id);
+		try {
+			imported += (await importRssSubscription(subscription)).imported;
+		} catch (error) {
+			console.warn(
+				`Feed #${subscription.id} could not be refreshed:`,
+				error instanceof Error ? error.message : error,
+			);
+		}
+	}
+	return { checked: due.length, imported };
+}
+
+/** Keeps feeds fresh while the server runs. RSS_REFRESH_MINUTES=0 turns it off. */
+export function startFeedRefresh() {
+	const configured = Number(Bun.env.RSS_REFRESH_MINUTES?.trim() || 60);
+	const minutes = Number.isFinite(configured) ? configured : 60;
+	if (minutes <= 0) return;
+	let running = false;
+	setInterval(async () => {
+		if (running) return;
+		running = true;
+		try {
+			await refreshDueFeeds(minutes);
+		} catch (error) {
+			console.error("Feed refresh failed:", error);
+		} finally {
+			running = false;
+		}
+	}, 60_000);
 }

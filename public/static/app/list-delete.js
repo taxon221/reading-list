@@ -1,5 +1,6 @@
 import { showToast } from "./toast.js";
 import { dom, handleAuthFailure, state } from "./shared.js";
+import { isMobilePwa } from "./utils.js";
 
 const deleteFacetsData = { tags: [], authors: [], domains: [] };
 
@@ -40,18 +41,6 @@ let closeDropdowns = () => {};
 let refreshItems = () => {};
 let refreshTags = () => {};
 let isInitialized = false;
-
-function isMobilePwa() {
-	const standalone =
-		window.matchMedia?.("(display-mode: standalone)")?.matches ||
-		window.navigator.standalone === true;
-	if (!standalone) return false;
-
-	return (
-		window.matchMedia?.("(pointer: coarse)")?.matches ||
-		/android|iphone|ipad|ipod/i.test(window.navigator.userAgent || "")
-	);
-}
 
 function focusDeleteInput() {
 	if (isMobilePwa()) return;

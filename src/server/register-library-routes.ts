@@ -1,5 +1,4 @@
 import type { Hono } from "hono";
-import JSZip from "jszip";
 import { db } from "../db";
 import { saveArticle } from "./article-store";
 import { getCurrentUser } from "./auth";
@@ -156,6 +155,7 @@ export function registerLibraryRoutes(app: Hono<AppBindings>) {
 				"SELECT s.* FROM article_snapshots s JOIN items i ON i.id=s.item_id WHERE i.user_id=?",
 			)
 			.all(user.id);
+		const { default: JSZip } = await import("jszip");
 		const zip = new JSZip();
 		zip.file(
 			"library.json",

@@ -114,5 +114,6 @@ export function normalizeReadwiseDate(raw: string): string | null {
 export function extractUrlFromText(text: string): string {
 	if (!text) return "";
 	const match = text.match(/https?:\/\/[^\s]+/i);
-	return match ? match[0] : "";
+	// Sentences often end right after a link; that punctuation isn't part of it.
+	return match ? match[0].replace(/[.,;:!?'"]+$/, "") : "";
 }

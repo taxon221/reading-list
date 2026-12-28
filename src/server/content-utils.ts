@@ -1,7 +1,19 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { Readability } from "@mozilla/readability";
-import { JSDOM, VirtualConsole } from "jsdom";
+import type { JSDOM as JSDOMInstance } from "jsdom";
+
+// Loaded on first use: these are large and most requests never parse HTML.
+export const loadJsdom = () => require("jsdom") as typeof import("jsdom");
+const loadReadability = () =>
+	require("@mozilla/readability") as typeof import("@mozilla/readability");
+
+function createDom(html: string, url?: string): JSDOMInstance {
+	const { JSDOM, VirtualConsole } = loadJsdom();
+	return new JSDOM(html, {
+		...(url ? { url } : {}),
+		virtualConsole: new VirtualConsole(),
+	});
+}
 
 const namedEntities: Record<string, string> = {
 	amp: "&",
@@ -82,12 +94,9 @@ type DocumentSource = (() => Document) & { close: () => void };
 
 /** Parses the HTML into a DOM on first use, so several readers can share it. */
 function htmlDocumentSource(html: string, url?: string): DocumentSource {
-	let dom: JSDOM | undefined;
+	let dom: JSDOMInstance | undefined;
 	const getDocument = (() => {
-		dom ??= new JSDOM(html, {
-			...(url ? { url } : {}),
-			virtualConsole: new VirtualConsole(),
-		});
+		dom ??= createDom(html, url);
 		return dom.window.document;
 	}) as DocumentSource;
 	getDocument.close = () => {
@@ -141,7 +150,7 @@ export function parseTitle(
 	return null;
 }
 
-export function parseAuthor(
+function parseAuthor(
 	html: string,
 	getDocument?: DocumentSource,
 	title?: string | null,
@@ -185,7 +194,7 @@ export function parseAuthor(
 	}
 }
 
-function fallbackTitle(url: string): string {
+export function getFallbackTitle(url: string): string {
 	try {
 		return new URL(url).hostname.replace("www.", "");
 	} catch {
@@ -332,6 +341,7 @@ function estimateReadingTimeMinutes(
 	const owned = !getDocument;
 	const source = getDocument ?? htmlDocumentSource(html, sourceUrl);
 	try {
+		const { Readability } = loadReadability();
 		const document = source();
 		const article = new Readability(document).parse();
 		const text = String(
@@ -421,8 +431,7 @@ function absolutizeDocumentUrls(document: Document, baseUrl: URL) {
 }
 
 export function serializeDocumentHtml(html: string, sourceUrl: string) {
-	const virtualConsole = new VirtualConsole();
-	const dom = new JSDOM(html, { url: sourceUrl, virtualConsole });
+	const dom = createDom(html, sourceUrl);
 	const { document } = dom.window;
 	const baseUrl = new URL(sourceUrl);
 
@@ -434,12 +443,13 @@ export function serializeDocumentHtml(html: string, sourceUrl: string) {
 		document.head?.prepend(base);
 	}
 
-	return `<!DOCTYPE html>\n${document.documentElement.outerHTML}`;
+	const serialized = `<!DOCTYPE html>\n${document.documentElement.outerHTML}`;
+	dom.window.close();
+	return serialized;
 }
 
 function buildArticleContentFallback(html: string, sourceUrl: string) {
-	const virtualConsole = new VirtualConsole();
-	const dom = new JSDOM(html, { url: sourceUrl, virtualConsole });
+	const dom = createDom(html, sourceUrl);
 	const { document } = dom.window;
 
 	try {
@@ -450,7 +460,7 @@ function buildArticleContentFallback(html: string, sourceUrl: string) {
 	try {
 		const title = parseTitle(html, getOriginal);
 		return {
-			title: title || fallbackTitle(sourceUrl),
+			title: title || getFallbackTitle(sourceUrl),
 			byline: parseAuthor(html, getOriginal, title) || "",
 			excerpt: "",
 			content: document.body?.innerHTML?.trim() || "",
@@ -463,21 +473,26 @@ function buildArticleContentFallback(html: string, sourceUrl: string) {
 
 export function extractArticleContent(html: string, sourceUrl: string) {
 	try {
-		const virtualConsole = new VirtualConsole();
-		const dom = new JSDOM(html, { url: sourceUrl, virtualConsole });
-		const { document } = dom.window;
-		const baseUrl = new URL(sourceUrl);
+		const { Readability } = loadReadability();
+		const dom = createDom(html, sourceUrl);
+		try {
+			const { document } = dom.window;
+			const baseUrl = new URL(sourceUrl);
 
-		absolutizeDocumentUrls(document, baseUrl);
+			absolutizeDocumentUrls(document, baseUrl);
 
-		const article = new Readability(document).parse();
-		if (article?.content) {
-			return {
-				title: article.title || parseTitle(html) || fallbackTitle(sourceUrl),
-				byline: article.byline || parseAuthor(html) || "",
-				excerpt: article.excerpt || "",
-				content: article.content,
-			};
+			const article = new Readability(document).parse();
+			if (article?.content) {
+				return {
+					title:
+						article.title || parseTitle(html) || getFallbackTitle(sourceUrl),
+					byline: article.byline || parseAuthor(html) || "",
+					excerpt: article.excerpt || "",
+					content: article.content,
+				};
+			}
+		} finally {
+			dom.window.close();
 		}
 
 		return buildArticleContentFallback(html, sourceUrl);
@@ -687,40 +702,22 @@ export async function readResponseText(
 	response: Response,
 	maxBytes = 8 * 1024 * 1024,
 ): Promise<string> {
+	const bytes = await readBoundedBytes(
+		response,
+		maxBytes,
+		`Remote response exceeds ${maxBytes} bytes`,
+	);
+	return bytes.byteLength > 0 ? new TextDecoder().decode(bytes) : "";
+}
+
+export async function readBoundedBytes(
+	response: Response,
+	limit: number,
+	tooLargeMessage = "File too large",
+) {
 	const declaredSize = Number(response.headers.get("content-length"));
-	if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
-		throw new Error(`Remote response exceeds ${maxBytes} bytes`);
-	}
-	if (!response.body) return "";
-
-	const reader = response.body.getReader();
-	const decoder = new TextDecoder();
-	let received = 0;
-	let text = "";
-	try {
-		while (true) {
-			const { done, value } = await reader.read();
-			if (done) break;
-			received += value.byteLength;
-			if (received > maxBytes) {
-				await reader.cancel();
-				throw new Error(`Remote response exceeds ${maxBytes} bytes`);
-			}
-			text += decoder.decode(value, { stream: true });
-		}
-		return text + decoder.decode();
-	} finally {
-		reader.releaseLock();
-	}
-}
-
-export function getFallbackTitle(url: string): string {
-	return fallbackTitle(url);
-}
-
-export async function readBoundedBytes(response: Response, limit: number) {
-	if (Number(response.headers.get("content-length")) > limit)
-		throw new Error("File too large");
+	if (Number.isFinite(declaredSize) && declaredSize > limit)
+		throw new Error(tooLargeMessage);
 	const reader = response.body?.getReader();
 	if (!reader) return new Uint8Array();
 	const chunks: Uint8Array[] = [];
@@ -732,7 +729,7 @@ export async function readBoundedBytes(response: Response, limit: number) {
 			length += value.byteLength;
 			if (length > limit) {
 				await reader.cancel();
-				throw new Error("File too large");
+				throw new Error(tooLargeMessage);
 			}
 			chunks.push(value);
 		}

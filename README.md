@@ -74,15 +74,15 @@ Library data and account credentials are stored in `data/reading-list.db`; uploa
 
 ## RSS subscriptions
 
-Paste a feed URL into Add → Add RSS feed, for example:
+Paste an RSS or Atom feed URL into Add → Add RSS feed, for example:
 
 ```text
 https://example.com/feed.xml
 ```
 
-Adding a RSS feed follows it from that point onward. Existing posts already in the feed are marked as seen and are not added to the reading list. Future RSS items are imported as articles with only these default tags: `newsletter` and `rss`.
+Adding a feed follows it from that point onward. Existing posts already in the feed are marked as seen and are not added to the reading list. Future posts are imported with only these default tags: `newsletter` and `rss`. They are saved as articles unless the link is a video, podcast, PDF or EPUB.
 
-To manually refresh saved RSS subscriptions, use Refresh RSS in the account menu. To refresh from a scheduler/cron job, run:
+Feeds refresh about once an hour while the server runs. Set `RSS_REFRESH_MINUTES` to change that, or to `0` to turn it off. To refresh right away, use Refresh feeds under RSS feeds in Settings. To refresh from a scheduler/cron job instead, run:
 
 ```bash
 bun run rss:import

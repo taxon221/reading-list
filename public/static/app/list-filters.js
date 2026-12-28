@@ -1,18 +1,11 @@
 import { getCurrentFilters } from "./list-saved-views.js";
 import { dom, state } from "./shared.js";
-import { applySearch, getDomain, parseReadingProgress } from "./utils.js";
-
-function isMobilePwa() {
-	const standalone =
-		window.matchMedia?.("(display-mode: standalone)")?.matches ||
-		window.navigator.standalone === true;
-	if (!standalone) return false;
-
-	return (
-		window.matchMedia?.("(pointer: coarse)")?.matches ||
-		/android|iphone|ipad|ipod/i.test(window.navigator.userAgent || "")
-	);
-}
+import {
+	applySearch,
+	getDomain,
+	isMobilePwa,
+	parseReadingProgress,
+} from "./utils.js";
 
 function focusDropdownSearch(input) {
 	if (!input || isMobilePwa()) return;
@@ -148,7 +141,11 @@ export function createListFilters({ refreshList }) {
 				return (
 					!item.is_read &&
 					progress &&
-					Number(progress.ratio || progress.percentage || 0) > 0
+					Number(
+						progress.ratio ||
+							progress.percentage ||
+							progress.page / progress.total,
+					) > 0
 				);
 			});
 		}

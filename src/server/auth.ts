@@ -2,6 +2,7 @@ import { getConnInfo } from "hono/bun";
 import { sessionUser } from "./sessions";
 import { verifyAccessToken } from "../access";
 import { db } from "../db";
+import { defaultDisplayName, normalizeEmail } from "../identity";
 import type { AppContext, CurrentUser } from "./types";
 
 const bootstrapAdminEmail = normalizeEmail(Bun.env.BOOTSTRAP_ADMIN_EMAIL);
@@ -10,17 +11,8 @@ const cloudflareAccessTeamDomain = normalizeUrl(
 	Bun.env.CLOUDFLARE_ACCESS_TEAM_DOMAIN,
 );
 
-function normalizeEmail(value: string | undefined | null): string {
-	return (value || "").trim().toLowerCase();
-}
-
 function normalizeUrl(value: string | undefined | null): string {
 	return (value || "").trim().replace(/\/+$/, "");
-}
-
-function defaultDisplayName(email: string): string {
-	const localPart = email.split("@")[0]?.trim();
-	return localPart || email;
 }
 
 function getLocalDevAuthEmail(): string {

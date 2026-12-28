@@ -1,4 +1,5 @@
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import type { createRemoteJWKSet as CreateRemoteJWKSet } from "jose";
+import { defaultDisplayName, normalizeEmail } from "./identity";
 
 export type AccessIdentity = {
 	email: string;
@@ -12,12 +13,8 @@ type AccessConfig = {
 };
 
 let cachedJwks:
-	| { certsUrl: string; value: ReturnType<typeof createRemoteJWKSet> }
+	| { certsUrl: string; value: ReturnType<typeof CreateRemoteJWKSet> }
 	| undefined;
-
-function normalizeEmail(value: string | undefined | null): string {
-	return (value || "").trim().toLowerCase();
-}
 
 function normalizeIssuer(value: string): string {
 	const trimmed = value.trim().replace(/\/+$/, "");
@@ -26,11 +23,6 @@ function normalizeIssuer(value: string): string {
 		return trimmed;
 	}
 	return `https://${trimmed}`;
-}
-
-function defaultDisplayName(email: string): string {
-	const localPart = email.split("@")[0]?.trim();
-	return localPart || email;
 }
 
 function getAccessConfig(): AccessConfig | null {
@@ -53,6 +45,7 @@ export async function verifyAccessToken(
 	const accessConfig = getAccessConfig();
 	if (!accessConfig) return null;
 
+	const { createRemoteJWKSet, jwtVerify } = await import("jose");
 	const certsUrl = accessConfig.certsUrl.toString();
 	if (!cachedJwks || cachedJwks.certsUrl !== certsUrl) {
 		cachedJwks = { certsUrl, value: createRemoteJWKSet(accessConfig.certsUrl) };

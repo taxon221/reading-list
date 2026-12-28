@@ -1,27 +1,14 @@
 import { dom, state } from "./shared.js";
 import {
 	createEmptyState,
+	createNode,
+	escapeHtml,
 	formatDate,
 	formatFullDate,
 	getIframeDocument,
 	isMobileViewport,
 	shouldIgnoreKeyboardShortcut,
 } from "./utils.js";
-
-function escapeHtml(value) {
-	return String(value || "")
-		.replaceAll("&", "&amp;")
-		.replaceAll("<", "&lt;")
-		.replaceAll(">", "&gt;")
-		.replaceAll('"', "&quot;")
-		.replaceAll("'", "&#39;");
-}
-
-function createNode(html) {
-	const template = document.createElement("template");
-	template.innerHTML = html.trim();
-	return template.content.firstElementChild;
-}
 
 function getActiveSelectionText(doc) {
 	if (!doc) return "";
@@ -466,9 +453,12 @@ export function createReaderHighlightUi() {
 		// Reader shortcuts listen on the main page; pass them up from the frame.
 		doc.addEventListener("keydown", (event) => {
 			const isEscape = event.key === "Escape";
-			if (isEscape ? event.defaultPrevented : shouldIgnoreKeyboardShortcut(event))
+			if (
+				isEscape ? event.defaultPrevented : shouldIgnoreKeyboardShortcut(event)
+			)
 				return;
-			if (!isEscape && !["o", "h", "t"].includes(event.key.toLowerCase())) return;
+			if (!isEscape && !["o", "h", "t"].includes(event.key.toLowerCase()))
+				return;
 			const forwarded = new KeyboardEvent("keydown", {
 				key: event.key,
 				cancelable: true,

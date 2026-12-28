@@ -19,6 +19,13 @@ describe("article metadata parsing", () => {
 		);
 	});
 
+	test("stays fast on large pages without a heading", () => {
+		const html = `<title>Index</title>${'<article class="card">x</article>'.repeat(20_000)}`;
+		const start = performance.now();
+		expect(parseTitle(html)).toBe("Index");
+		expect(performance.now() - start).toBeLessThan(2000);
+	});
+
 	test("rejects private remote targets", async () => {
 		expect(await getSafeRemoteUrl("http://127.0.0.1/private")).toBeNull();
 		expect(

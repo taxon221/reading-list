@@ -114,6 +114,65 @@ test("shows progress immediately on close and never rolls it back for slow saves
 	}
 });
 
+test("updates the highlight badge when highlights change in the reader or notes view", async () => {
+	const highlight = { id: 5, item_id: 1, selected_text: "Quote", note: "" };
+	let saved = [highlight];
+	const fixture = openBrowser(async (path, init = {}) => {
+		if (init.method === "DELETE") {
+			saved = [];
+			return Response.json({ success: true });
+		}
+		if (path.endsWith("/highlights")) return Response.json(saved);
+		return Response.json(path === "/api/items" ? [item()] : []);
+	});
+	const { app, w, errors, close } = fixture;
+	w.confirm = () => true;
+	const badge = () =>
+		w.document.querySelector(".item-has-highlights")?.textContent?.trim();
+	try {
+		await app.loadItems();
+		expect(badge()).toBeUndefined();
+		await app.openReader(1, "/uploads/fixture.pdf", "Reading fixture", "pdf");
+		close();
+		expect(badge()).toBe("1");
+		await app.loadAllHighlights();
+		(
+			w.document.querySelector(
+				'[data-action="delete-highlight-list"]',
+			) as HTMLButtonElement
+		).click();
+		await until(() => badge() === undefined);
+		expect(errors).toEqual([]);
+	} finally {
+		fixture.browser.window.close();
+	}
+});
+
+test("refreshes the row being left when the reader jumps straight to another item", async () => {
+	const fixture = openBrowser(async (path) =>
+		Response.json(
+			path === "/api/items"
+				? [item(), { ...item(), id: 2, title: "Second" }]
+				: [],
+		),
+	);
+	const { app, w, progress, close } = fixture;
+	try {
+		await app.loadItems();
+		await app.openReader(1, "/uploads/fixture.pdf", "Reading fixture", "pdf");
+		progress(0.3);
+		await app.openReader(2, "/uploads/fixture.pdf", "Second", "pdf");
+		close();
+		app.refreshList();
+		expect(
+			w.document.querySelector('.item[data-id="1"] .item-progress-label')
+				?.textContent,
+		).toBe("30%");
+	} finally {
+		fixture.browser.window.close();
+	}
+});
+
 test("saves during continuous reading and updates completed filters immediately even if saving fails", async () => {
 	let writes = 0;
 	const fixture = openBrowser(async (path) => {

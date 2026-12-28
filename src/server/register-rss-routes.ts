@@ -1,7 +1,9 @@
 import type { Hono } from "hono";
 import { db } from "../db";
 import { getCurrentUser } from "./auth";
+import { cachedJson } from "./response-cache";
 import {
+	importAllRssSubscriptions,
 	importRssSubscription,
 	initializeRssSubscription,
 	type RssSubscriptionRow,
@@ -48,7 +50,9 @@ function listSubscriptions(userId: number) {
 export function registerRssRoutes(app: Hono<AppBindings>) {
 	app.get("/api/rss-subscriptions", (c) => {
 		const currentUser = getCurrentUser(c);
-		return c.json(listSubscriptions(currentUser.id));
+		return cachedJson(c, `rss:${currentUser.id}`, () =>
+			listSubscriptions(currentUser.id),
+		);
 	});
 
 	app.post("/api/rss-subscriptions", async (c) => {
@@ -58,7 +62,9 @@ export function registerRssRoutes(app: Hono<AppBindings>) {
 		if (!feedUrl) return c.json({ error: "Valid feed_url is required" }, 400);
 
 		const existing = db
-			.query("SELECT * FROM rss_subscriptions WHERE user_id = ? AND feed_url = ?")
+			.query(
+				"SELECT * FROM rss_subscriptions WHERE user_id = ? AND feed_url = ?",
+			)
 			.get(currentUser.id, feedUrl) as RssSubscriptionRow | undefined;
 		if (existing) {
 			return c.json({
@@ -97,12 +103,16 @@ export function registerRssRoutes(app: Hono<AppBindings>) {
 		try {
 			initResult = await initializeRssSubscription(subscription);
 		} catch (error) {
-			db.query("DELETE FROM rss_subscriptions WHERE id = ? AND user_id = ?").run(
-				subscription.id,
-				currentUser.id,
-			);
+			db.query(
+				"DELETE FROM rss_subscriptions WHERE id = ? AND user_id = ?",
+			).run(subscription.id, currentUser.id);
 			return c.json(
-				{ error: error instanceof Error ? error.message : "RSS feed could not be loaded" },
+				{
+					error:
+						error instanceof Error
+							? error.message
+							: "RSS feed could not be loaded",
+				},
 				400,
 			);
 		}
@@ -117,7 +127,10 @@ export function registerRssRoutes(app: Hono<AppBindings>) {
 
 	app.post("/api/rss-subscriptions/:id/import", async (c) => {
 		const currentUser = getCurrentUser(c);
-		const subscription = getOwnedSubscription(c.req.param("id"), currentUser.id);
+		const subscription = getOwnedSubscription(
+			c.req.param("id"),
+			currentUser.id,
+		);
 		if (!subscription) return c.json({ error: "Subscription not found" }, 404);
 
 		try {
@@ -126,7 +139,9 @@ export function registerRssRoutes(app: Hono<AppBindings>) {
 			return c.json(
 				{
 					error:
-						error instanceof Error ? error.message : "RSS feed could not be loaded",
+						error instanceof Error
+							? error.message
+							: "RSS feed could not be loaded",
 				},
 				502,
 			);
@@ -135,31 +150,16 @@ export function registerRssRoutes(app: Hono<AppBindings>) {
 
 	app.post("/api/rss-subscriptions/import", async (c) => {
 		const currentUser = getCurrentUser(c);
-		const subscriptions = db
-			.query("SELECT * FROM rss_subscriptions WHERE user_id = ? ORDER BY id")
-			.all(currentUser.id) as RssSubscriptionRow[];
-		const results = [];
-		for (const subscription of subscriptions) {
-			try {
-				results.push({
-					subscription_id: subscription.id,
-					ok: true,
-					...(await importRssSubscription(subscription)),
-				});
-			} catch (error) {
-				results.push({
-					subscription_id: subscription.id,
-					ok: false,
-					error: error instanceof Error ? error.message : String(error),
-				});
-			}
-		}
+		const results = await importAllRssSubscriptions(currentUser.id);
 		return c.json({ results });
 	});
 
 	app.delete("/api/rss-subscriptions/:id", (c) => {
 		const currentUser = getCurrentUser(c);
-		const subscription = getOwnedSubscription(c.req.param("id"), currentUser.id);
+		const subscription = getOwnedSubscription(
+			c.req.param("id"),
+			currentUser.id,
+		);
 		if (!subscription) return c.json({ error: "Subscription not found" }, 404);
 		db.query("DELETE FROM rss_subscriptions WHERE id = ? AND user_id = ?").run(
 			subscription.id,

@@ -12,6 +12,14 @@ import { createEmptyState } from "./utils.js";
 export function initReaderHighlights(app) {
 	const highlightUi = createReaderHighlightUi();
 
+	/** Keeps the highlight badge in the library in step with the reader. */
+	function setHighlightCount(itemId, count) {
+		const item = state.itemsById.get(Number(itemId));
+		if (!item || (item.highlight_count || 0) === count) return;
+		item.highlight_count = count;
+		app.refreshReaderItem?.(item.id);
+	}
+
 	async function loadHighlights(itemId) {
 		const response = await fetch(`/api/items/${itemId}/highlights`).catch(
 			() => null,
@@ -26,27 +34,26 @@ export function initReaderHighlights(app) {
 		// Ignore a slow response for an item that is no longer open.
 		if (String(state.currentReaderId) !== String(itemId)) return;
 		state.currentHighlights = highlights;
+		if (response?.ok) setHighlightCount(itemId, highlights.length);
+		else showToast("Couldn't load your highlights.", { type: "error" });
 		highlightUi.renderSidebarHighlights();
 	}
 
 	async function loadAllHighlights() {
 		const response = await fetch("/api/highlights").catch(() => null);
-		if (!response) {
-			state.allHighlights = [];
-			if (dom.notesList) {
-				dom.notesList.replaceChildren(
-					createEmptyState("Failed to load highlights"),
-				);
-			}
-			return;
-		}
-
-		if (handleAuthFailure(response)) {
+		if (response && handleAuthFailure(response)) {
 			state.allHighlights = [];
 			return;
 		}
+		if (!response?.ok) {
+			state.allHighlights = [];
+			dom.notesList?.replaceChildren(
+				createEmptyState("Failed to load highlights"),
+			);
+			return;
+		}
 
-		state.allHighlights = response.ok ? await response.json() : [];
+		state.allHighlights = await response.json();
 		highlightUi.renderAllHighlights(state.allHighlights);
 	}
 
@@ -205,6 +212,10 @@ export function initReaderHighlights(app) {
 				if (state.currentReaderId === highlight.item_id) {
 					await loadHighlights(highlight.item_id);
 					highlightUi.scheduleApplyHighlightsToDocument();
+				} else {
+					const saved = state.itemsById.get(highlight.item_id);
+					if (saved)
+						setHighlightCount(saved.id, Math.max(0, saved.highlight_count - 1));
 				}
 				loadAllHighlights();
 			}

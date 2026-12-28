@@ -1,6 +1,5 @@
 import { dom, state } from "./shared.js";
 import {
-	applySearch,
 	getDomain,
 	getSearchTokenLabel,
 	looksLikeStructuredSearchDraft,
@@ -13,10 +12,6 @@ const NEGATIVE_OPERATORS = new Set(["not_contains", "not_equals"]);
 let onSearchChanged = () => {};
 let searchDebounce = null;
 let isInitialized = false;
-
-export function applyListSearch(items) {
-	return applySearch(items, state.searchQuery, state.searchTokens);
-}
 
 function getSearchFieldDefinition(field) {
 	return (

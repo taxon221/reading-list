@@ -7,7 +7,10 @@ import { createSavedViews } from "./list-saved-views.js";
 import { initListSearch, syncListSearchUi } from "./list-search.js";
 import { dom, handleAuthFailure, state } from "./shared.js";
 import { showToast } from "./toast.js";
-import { shouldIgnoreKeyboardShortcut } from "./utils.js";
+import {
+	invalidateItemSearchCache,
+	shouldIgnoreKeyboardShortcut,
+} from "./utils.js";
 import {
 	captureProgressSnapshot,
 	mergePendingProgress,
@@ -97,6 +100,8 @@ export function initList(app) {
 	app.refreshReaderItem = (id) => {
 		const item = state.itemsById.get(Number(id));
 		if (!item) return;
+		invalidateItemSearchCache(item);
+		renderer.invalidateItem(item);
 		const existing = dom.itemsList?.querySelector(
 			`.item[data-id="${Number(id)}"]`,
 		);
