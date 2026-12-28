@@ -31,6 +31,9 @@ import {
 	shouldIgnoreKeyboardShortcut,
 } from "./utils.js";
 
+const HOVER_DELAY_MS = 120;
+const PRELOAD_MAX_AGE_MS = 60_000;
+
 export function initReader(app) {
 	const readerApi = {
 		openReaderOriginal,
@@ -48,6 +51,45 @@ export function initReader(app) {
 		const controls = document.querySelector(".reader-font-controls");
 		if (controls) controls.hidden = !visible;
 	}
+
+	// Resting the mouse on a title starts loading it, so the click feels instant.
+	let preload = null;
+	const failedPreloads = new Set();
+	function preloadArticle(id) {
+		const item = state.itemsById.get(id);
+		if (
+			item?.type !== "article" ||
+			item.url.startsWith("/") ||
+			state.isUnauthorized ||
+			failedPreloads.has(id) ||
+			(preload?.id === id && Date.now() - preload.at < PRELOAD_MAX_AGE_MS)
+		)
+			return;
+		const request = fetch(`/api/items/${id}/content`).catch(() => null);
+		request.then((response) => {
+			if (!response?.ok) failedPreloads.add(id);
+		});
+		preload = { id, url: item.url, at: Date.now(), request };
+	}
+	function takePreload(id, url) {
+		const found = preload;
+		if (found?.id !== Number(id)) return null;
+		preload = null;
+		return found.url === url && Date.now() - found.at < PRELOAD_MAX_AGE_MS
+			? found.request
+			: null;
+	}
+	let hoverTimer = null;
+	dom.itemsList?.addEventListener("pointerover", (event) => {
+		clearTimeout(hoverTimer);
+		if (event.pointerType !== "mouse") return;
+		const title = event.target.closest?.(".item-title");
+		const id = Number(title?.closest(".item")?.dataset.id);
+		if (id) hoverTimer = setTimeout(() => preloadArticle(id), HOVER_DELAY_MS);
+	});
+	dom.itemsList?.addEventListener("pointerleave", () =>
+		clearTimeout(hoverTimer),
+	);
 
 	async function openReader(
 		id,
@@ -108,9 +150,10 @@ export function initReader(app) {
 			dom.readerContent.replaceChildren(createReaderLoadingState());
 		}
 
-		await readerApi.loadHighlights?.(id);
-		// Another item may have been opened while highlights loaded.
-		if (state.currentReaderId !== id) return;
+		clearTimeout(hoverTimer);
+		const highlightsLoaded = Promise.resolve(
+			readerApi.loadHighlights?.(id),
+		).catch(() => {});
 
 		if (type === "video") {
 			const youtubeMatch = itemUrl.match(
@@ -136,6 +179,9 @@ export function initReader(app) {
 		}
 
 		if (type === "pdf" || itemUrl.toLowerCase().endsWith(".pdf")) {
+			await highlightsLoaded;
+			// Another item may have been opened while highlights loaded.
+			if (state.currentReaderId !== id) return;
 			const fileUrl = getReaderSourceUrl(itemUrl, "pdf");
 			if (!fileUrl) {
 				showReaderError(itemUrl, "This PDF URL is not supported.");
@@ -146,6 +192,8 @@ export function initReader(app) {
 		}
 
 		if (type === "ebook" || /\.epub$/i.test(itemUrl)) {
+			await highlightsLoaded;
+			if (state.currentReaderId !== id) return;
 			await openEpubReader(itemUrl, readerApi);
 			return;
 		}
@@ -153,7 +201,10 @@ export function initReader(app) {
 		// Prefer the saved clean copy. Fall back to the live proxy, which also
 		// handles podcasts/videos, PDFs behind extension-less links, and reports
 		// paywall/timeout reasons.
-		let data = await fetchParsedArticle(`/api/items/${id}/content`);
+		let data = await fetchParsedArticle(
+			`/api/items/${id}/content`,
+			takePreload(id, itemUrl),
+		);
 		const proxyUrl = getReaderSourceUrl(itemUrl, "article");
 		if (data.error && data.error !== "Session ended" && proxyUrl)
 			data = await fetchParsedArticle(proxyUrl);
@@ -187,6 +238,11 @@ export function initReader(app) {
 				new Blob([articleDocument], { type: "text/html" }),
 			);
 			iframe.src = state.readerBlobUrl;
+			// The text doesn't wait for highlights; they are drawn once both arrive.
+			highlightsLoaded.then(() => {
+				if (state.readerIframe === iframe)
+					readerApi.scheduleApplyHighlightsToDocument?.();
+			});
 
 			iframe.onload = () => {
 				revokeReaderBlobUrl();
@@ -207,6 +263,8 @@ export function initReader(app) {
 		}
 
 		if (data.type === "pdf") {
+			await highlightsLoaded;
+			if (state.currentReaderId !== id) return;
 			setFontControlsVisible(false);
 			const fileUrl = getReaderSourceUrl(data.url, "pdf");
 			if (!fileUrl) {

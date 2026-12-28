@@ -1,6 +1,13 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import type { JSDOM as JSDOMInstance } from "jsdom";
+import { decodeHtmlEntities } from "./html-entities";
+import {
+	getOfficialLookup,
+	isBotCheck,
+	readPageDetails,
+	titleFromUrl,
+} from "./page-details";
 
 // Loaded on first use: these are large and most requests never parse HTML.
 export const loadJsdom = () => require("jsdom") as typeof import("jsdom");
@@ -13,38 +20,6 @@ function createDom(html: string, url?: string): JSDOMInstance {
 		...(url ? { url } : {}),
 		virtualConsole: new VirtualConsole(),
 	});
-}
-
-const namedEntities: Record<string, string> = {
-	amp: "&",
-	lt: "<",
-	gt: ">",
-	quot: '"',
-	apos: "'",
-	nbsp: "\u00a0",
-	ndash: "\u2013",
-	mdash: "\u2014",
-	hellip: "\u2026",
-	lsquo: "\u2018",
-	rsquo: "\u2019",
-	ldquo: "\u201c",
-	rdquo: "\u201d",
-};
-
-/** Decodes entities in one pass, so "&amp;lt;" stays "&lt;" and emoji survive. */
-export function decodeHtmlEntities(text: string): string {
-	return text.replace(
-		/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi,
-		(entity, name: string) => {
-			if (name[0] !== "#") return namedEntities[name.toLowerCase()] ?? entity;
-			const code =
-				name[1] === "x" || name[1] === "X"
-					? parseInt(name.slice(2), 16)
-					: parseInt(name.slice(1), 10);
-			if (code >= 0xd800 && code <= 0xdfff) return "\ufffd";
-			return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : entity;
-		},
-	);
 }
 
 export function detectType(url: string, contentType?: string): string {
@@ -106,91 +81,14 @@ function htmlDocumentSource(html: string, url?: string): DocumentSource {
 	return getDocument;
 }
 
-export function parseTitle(
-	html: string,
-	getDocument?: DocumentSource,
-): string | null {
-	const ogMatch = html.match(
-		/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i,
-	);
-	if (ogMatch) return decodeHtmlEntities(ogMatch[1].trim());
-
-	const ogMatchAlt = html.match(
-		/<meta[^>]*content=["']([^"']+)["'][^>]*property=["']og:title["']/i,
-	);
-	if (ogMatchAlt) return decodeHtmlEntities(ogMatchAlt[1].trim());
-
-	const twitterMatch = html.match(
-		/<meta[^>]*name=["']twitter:title["'][^>]*content=["']([^"']+)["']/i,
-	);
-	if (twitterMatch) return decodeHtmlEntities(twitterMatch[1].trim());
-
-	const twitterMatchAlt = html.match(
-		/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']twitter:title["']/i,
-	);
-	if (twitterMatchAlt) return decodeHtmlEntities(twitterMatchAlt[1].trim());
-
-	const owned = !getDocument;
-	const source = getDocument ?? htmlDocumentSource(html);
+export function readHtmlTitle(html: string, url: string) {
+	const dom = createDom(html, url);
 	try {
-		const articleHeading = source()
-			.querySelector(
-				'h1.entry-title, h1.post-title, [itemprop="headline"], article h1, main h1',
-			)
-			?.textContent?.replace(/\s+/g, " ")
-			.trim();
-		if (articleHeading) return articleHeading;
-	} finally {
-		if (owned) source.close();
-	}
-
-	const titleMatch = html.match(/<title[^>]*>([^<]+)<\/title>/i);
-	if (titleMatch) return decodeHtmlEntities(titleMatch[1].trim());
-
-	return null;
-}
-
-function parseAuthor(
-	html: string,
-	getDocument?: DocumentSource,
-	title?: string | null,
-): string | null {
-	const owned = !getDocument;
-	const source = getDocument ?? htmlDocumentSource(html);
-	try {
-		const resolvedTitle =
-			title !== undefined ? title : parseTitle(html, source);
-		const patterns = [
-			/<meta[^>]*name=["']author["'][^>]*content=["']([^"']+)["']/i,
-			/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']author["']/i,
-			/<meta[^>]*property=["']article:author["'][^>]*content=["']([^"']+)["']/i,
-			/<meta[^>]*content=["']([^"']+)["'][^>]*property=["']article:author["']/i,
-			/<meta[^>]*name=["']twitter:creator["'][^>]*content=["']([^"']+)["']/i,
-			/<meta[^>]*content=["']([^"']+)["'][^>]*name=["']twitter:creator["']/i,
-		];
-
-		for (const pattern of patterns) {
-			const match = html.match(pattern);
-			if (match?.[1]) {
-				const author = decodeHtmlEntities(match[1].trim()).replace(/^@/, "");
-				if (
-					resolvedTitle &&
-					author.toLowerCase() === resolvedTitle.toLowerCase()
-				)
-					continue;
-				if (author) return author;
-			}
-		}
-
-		const authorLink = source().querySelector(
-			'a[rel~="author"], a[href*="/author/"], a[href*="/authors/"]',
+		return (
+			readPageDetails(dom.window.document, url).title || getFallbackTitle(url)
 		);
-		const author = authorLink?.textContent?.trim();
-		if (author) return author;
-
-		return null;
 	} finally {
-		if (owned) source.close();
+		dom.window.close();
 	}
 }
 
@@ -325,7 +223,7 @@ type RemoteMetadata = {
 
 function buildRemoteMetadataFallback(url: string): RemoteMetadata {
 	return {
-		title: getFallbackTitle(url),
+		title: "",
 		type: detectType(url),
 		author: null,
 		image: null,
@@ -359,64 +257,101 @@ function estimateReadingTimeMinutes(
 	}
 }
 
+const METADATA_USER_AGENT = "Mozilla/5.0 (compatible; ReadingListBot/1.0)";
+
+async function fetchPageMetadata(
+	rawUrl: string,
+): Promise<RemoteMetadata | null> {
+	// An arXiv PDF has no readable details, but its abstract page does.
+	const pageUrl = rawUrl.replace(
+		/^(https?:\/\/(?:www\.)?arxiv\.org)\/pdf\/(.+?)(?:\.pdf)?$/i,
+		"$1/abs/$2",
+	);
+	return withRemoteResponse(
+		pageUrl,
+		{
+			timeoutMs: 8000,
+			headers: {
+				"User-Agent": METADATA_USER_AGENT,
+				Accept:
+					"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+			},
+		},
+		async (response, finalUrl) => {
+			if (!response.ok) return buildRemoteMetadataFallback(finalUrl);
+			const contentType = response.headers.get("content-type") || "";
+			const type =
+				pageUrl === rawUrl ? detectType(finalUrl, contentType) : "pdf";
+			const metadata = { ...buildRemoteMetadataFallback(finalUrl), type };
+			if (
+				!contentType.includes("text/html") &&
+				!contentType.includes("application/xhtml")
+			)
+				return metadata;
+
+			const html = await readResponseText(response);
+			const getDocument = htmlDocumentSource(html, finalUrl);
+			try {
+				const document = getDocument();
+				if (isBotCheck(document)) return metadata;
+				const { title, author } = readPageDetails(document, finalUrl);
+				metadata.title = title;
+				metadata.author = author || null;
+				metadata.image = parsePreviewImage(html, finalUrl, getDocument);
+				if (type === "article")
+					metadata.reading_time_minutes = estimateReadingTimeMinutes(
+						html,
+						finalUrl,
+						getDocument,
+					);
+				return metadata;
+			} finally {
+				getDocument.close();
+			}
+		},
+	);
+}
+
+async function fetchOfficialDetails(rawUrl: string) {
+	const lookup = getOfficialLookup(rawUrl);
+	if (!lookup) return null;
+	return withRemoteResponse(
+		lookup.url,
+		{
+			timeoutMs: 6000,
+			headers: {
+				"User-Agent": METADATA_USER_AGENT,
+				Accept: "application/json",
+			},
+		},
+		async (response) =>
+			response.ok
+				? lookup.read(JSON.parse(await readResponseText(response, 512 * 1024)))
+				: null,
+	).catch(() => null);
+}
+
+/**
+ * Looks up what a link points to. The title is "" when nothing could be found,
+ * so callers can tell that apart from a real title.
+ */
 export async function fetchRemoteMetadata(
 	rawUrl: string,
 ): Promise<RemoteMetadata | null> {
-	try {
-		return await withRemoteResponse(
-			rawUrl,
-			{
-				timeoutMs: 8000,
-				headers: {
-					"User-Agent": "Mozilla/5.0 (compatible; ReadingListBot/1.0)",
-					Accept:
-						"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-				},
-			},
-			async (response, finalUrl) => {
-				if (!response.ok) return buildRemoteMetadataFallback(finalUrl);
-				const contentType = response.headers.get("content-type") || "";
-				const type = detectType(finalUrl, contentType);
-				let title: string | null = null;
-				let author: string | null = null;
-				let image: string | null = null;
-				let readingTimeMinutes: number | null = null;
-
-				if (
-					contentType.includes("text/html") ||
-					contentType.includes("application/xhtml")
-				) {
-					const html = await readResponseText(response);
-					const getDocument = htmlDocumentSource(html, finalUrl);
-					try {
-						title = parseTitle(html, getDocument);
-						author = parseAuthor(html, getDocument, title);
-						image = parsePreviewImage(html, finalUrl, getDocument);
-						if (type === "article") {
-							readingTimeMinutes = estimateReadingTimeMinutes(
-								html,
-								finalUrl,
-								getDocument,
-							);
-						}
-					} finally {
-						getDocument.close();
-					}
-				}
-
-				return {
-					title: title || getFallbackTitle(finalUrl),
-					type,
-					author,
-					image,
-					reading_time_minutes: readingTimeMinutes,
-				};
-			},
-		);
-	} catch {
-		const safeUrl = await getSafeRemoteUrl(rawUrl);
-		return safeUrl ? buildRemoteMetadataFallback(safeUrl) : null;
-	}
+	const [page, official] = await Promise.all([
+		fetchPageMetadata(rawUrl).catch(async () => {
+			const safeUrl = await getSafeRemoteUrl(rawUrl);
+			return safeUrl ? buildRemoteMetadataFallback(safeUrl) : null;
+		}),
+		fetchOfficialDetails(rawUrl),
+	]);
+	if (!page && !official) return null;
+	const metadata = page ?? buildRemoteMetadataFallback(rawUrl);
+	return {
+		...metadata,
+		title: official?.title || metadata.title || titleFromUrl(rawUrl),
+		author: official?.author || metadata.author,
+	};
 }
 
 function absolutizeDocumentUrls(document: Document, baseUrl: URL) {
@@ -448,56 +383,38 @@ export function serializeDocumentHtml(html: string, sourceUrl: string) {
 	return serialized;
 }
 
-function buildArticleContentFallback(html: string, sourceUrl: string) {
+/** Returns the readable article, or null for a bot check instead of a page. */
+export function extractArticleContent(html: string, sourceUrl: string) {
 	const dom = createDom(html, sourceUrl);
-	const { document } = dom.window;
-
 	try {
+		const { document } = dom.window;
+		if (isBotCheck(document)) return null;
+		// Read these first: Readability removes parts of the page as it works.
+		const { title, author } = readPageDetails(document, sourceUrl);
+		const image = parsePreviewImage(
+			html,
+			sourceUrl,
+			Object.assign(() => document, { close() {} }),
+		);
 		absolutizeDocumentUrls(document, new URL(sourceUrl));
-	} catch {}
-
-	const getOriginal = htmlDocumentSource(html);
-	try {
-		const title = parseTitle(html, getOriginal);
+		const body = document.body?.innerHTML?.trim() || "";
+		let article: { excerpt?: string | null; content?: string | null } | null =
+			null;
+		try {
+			const { Readability } = loadReadability();
+			article = new Readability(document).parse();
+		} catch {
+			// Fall back to the whole page below.
+		}
 		return {
-			title: title || getFallbackTitle(sourceUrl),
-			byline: parseAuthor(html, getOriginal, title) || "",
-			excerpt: "",
-			content: document.body?.innerHTML?.trim() || "",
+			title,
+			byline: author,
+			image,
+			excerpt: (article?.content && article.excerpt) || "",
+			content: article?.content || body,
 		};
 	} finally {
-		getOriginal.close();
 		dom.window.close();
-	}
-}
-
-export function extractArticleContent(html: string, sourceUrl: string) {
-	try {
-		const { Readability } = loadReadability();
-		const dom = createDom(html, sourceUrl);
-		try {
-			const { document } = dom.window;
-			const baseUrl = new URL(sourceUrl);
-
-			absolutizeDocumentUrls(document, baseUrl);
-
-			const article = new Readability(document).parse();
-			if (article?.content) {
-				return {
-					title:
-						article.title || parseTitle(html) || getFallbackTitle(sourceUrl),
-					byline: article.byline || parseAuthor(html) || "",
-					excerpt: article.excerpt || "",
-					content: article.content,
-				};
-			}
-		} finally {
-			dom.window.close();
-		}
-
-		return buildArticleContentFallback(html, sourceUrl);
-	} catch {
-		return buildArticleContentFallback(html, sourceUrl);
 	}
 }
 
@@ -698,6 +615,20 @@ export async function withRemoteResponse<T>(
 	}
 }
 
+/** Decodes text with the encoding the server or page declares. */
+export function decodeText(bytes: Uint8Array, contentType = "") {
+	const head = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
+	const charset =
+		contentType.match(/charset=["']?([\w-]+)/i)?.[1] ??
+		head.match(/<meta[^>]+charset=["']?([\w-]+)/i)?.[1] ??
+		"utf-8";
+	try {
+		return new TextDecoder(charset).decode(bytes);
+	} catch {
+		return new TextDecoder().decode(bytes);
+	}
+}
+
 export async function readResponseText(
 	response: Response,
 	maxBytes = 8 * 1024 * 1024,
@@ -707,7 +638,7 @@ export async function readResponseText(
 		maxBytes,
 		`Remote response exceeds ${maxBytes} bytes`,
 	);
-	return bytes.byteLength > 0 ? new TextDecoder().decode(bytes) : "";
+	return decodeText(bytes, response.headers.get("content-type") || "");
 }
 
 export async function readBoundedBytes(

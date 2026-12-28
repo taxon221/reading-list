@@ -1,4 +1,4 @@
-import { dom } from "./shared.js";
+import { dom, state } from "./shared.js";
 import {
 	createEmptyState,
 	createSvgIcon,
@@ -17,6 +17,15 @@ const STROKE_ICON_ATTRS = {
 	"stroke-linecap": "round",
 	"stroke-linejoin": "round",
 };
+
+// Enough rows to fill a tall screen; the rest follow in short idle batches so
+// a large library never freezes the page.
+const FIRST_ROWS = 40;
+const BATCH_ROWS = 120;
+const whenIdle = (callback) =>
+	window.requestIdleCallback
+		? window.requestIdleCallback(callback, { timeout: 200 })
+		: setTimeout(callback, 0);
 
 const iconPrototypes = new Map();
 
@@ -173,12 +182,12 @@ function buildThumbContent(type, url, previewImage) {
 	const showSiteIcon = () => {
 		img.className = "item-thumb is-icon";
 		img.onerror = () => img.replaceWith(buildThumbPlaceholder(type));
-		img.src = `/api/image?url=${encodeURIComponent(`${new URL(url).origin}/favicon.ico`)}`;
+		img.src = `/api/image?size=thumb&url=${encodeURIComponent(`${new URL(url).origin}/favicon.ico`)}`;
 	};
 	if (URL.canParse(previewImage || "")) {
 		img.className = "item-thumb is-preview";
 		img.onerror = showSiteIcon;
-		img.src = `/api/image?url=${encodeURIComponent(previewImage)}`;
+		img.src = `/api/image?size=thumb&url=${encodeURIComponent(previewImage)}`;
 	} else {
 		showSiteIcon();
 	}
@@ -394,11 +403,39 @@ export function createListRenderer({ onToggleInclude, onToggleExclude }) {
 
 		syncLayout();
 
-		const fragment = document.createDocumentFragment();
-		for (const item of items) {
-			fragment.appendChild(getOrCreateItemElement(item));
+		const buildRows = (rows) => {
+			const fragment = document.createDocumentFragment();
+			for (const item of rows)
+				fragment.appendChild(getOrCreateItemElement(item));
+			return fragment;
+		};
+		// Away from the top, a briefly shorter list would move the page.
+		const atTop =
+			!window.scrollY && document.body.dataset.readerScrollLocked !== "1";
+		if (!atTop || items.length <= FIRST_ROWS + BATCH_ROWS) {
+			dom.itemsList.replaceChildren(buildRows(items));
+			return;
 		}
-		dom.itemsList.replaceChildren(fragment);
+
+		// Whatever replaces the list next also removes this marker, which stops
+		// the remaining batches.
+		const marker = document.createComment("more items");
+		dom.itemsList.replaceChildren(
+			buildRows(items.slice(0, FIRST_ROWS)),
+			marker,
+		);
+		let next = FIRST_ROWS;
+		const addBatch = () => {
+			if (marker.parentNode !== dom.itemsList) return;
+			const batch = items
+				.slice(next, next + BATCH_ROWS)
+				.filter((item) => state.itemsById.get(Number(item.id)) === item);
+			marker.before(buildRows(batch));
+			next += BATCH_ROWS;
+			if (next < items.length) whenIdle(addBatch);
+			else marker.remove();
+		};
+		whenIdle(addBatch);
 	}
 
 	function updateItem(item) {

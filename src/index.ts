@@ -22,14 +22,13 @@ import {
 	serveCssBundle,
 	serveDiskAsset,
 	serveJsBundle,
-	servePrecompressedHtml,
+	servePage,
 } from "./server/static-assets";
 import type { AppBindings } from "./server/types";
 import { renderIndexPage } from "./ui/index-page";
 
 const app = new Hono<AppBindings>();
-const indexRaw = new TextEncoder().encode(renderIndexPage());
-const indexGzip = Bun.gzipSync(indexRaw);
+const indexHtml = renderIndexPage();
 const protectBrowserForms = csrf({
 	origin: (origin, c) =>
 		origin === new URL(Bun.env.APP_PUBLIC_URL || c.req.url).origin,
@@ -90,7 +89,7 @@ app.get("/manifest.webmanifest", (c) =>
 );
 app.get("/pdf-reader.html", (c) => serveDiskAsset(c, "pdf-reader.html"));
 app.get("/sw.js", (c) => serveDiskAsset(c, "sw.js", false));
-app.get("/", (c) => servePrecompressedHtml(c, indexRaw, indexGzip));
+app.get("/", (c) => servePage(c, indexHtml));
 
 registerShareRoutes(app);
 registerAuthRoutes(app);

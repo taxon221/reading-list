@@ -69,6 +69,7 @@ function dropAllTables() {
 	db.exec("PRAGMA foreign_keys = OFF");
 
 	for (const table of [
+		"thumbnail_cache",
 		"auth_sessions",
 		"auth_passkeys",
 		"auth_invites",
@@ -1459,6 +1460,94 @@ describe("auth and user isolation", () => {
 		expect(legacy.status).toBe(200);
 		expect((await legacy.json()).id).toBe(legacyId);
 		expect((await create("https://example.com/legacy-two")).status).toBe(201);
+	});
+
+	test("pins page assets to their current version and caches only that version", async () => {
+		const page = await (
+			await app.fetch(new Request("http://localhost/"))
+		).text();
+		for (const path of [
+			"/static/app.bundle.js",
+			"/static/styles.bundle.css",
+			"/static/vendor/webauthn.js",
+		]) {
+			const link = page.match(
+				new RegExp(`"(${path.replaceAll(".", "\\.")}\\?v=[^"]+)"`),
+			)?.[1];
+			expect(link).toBeTruthy();
+			expect(page).not.toContain(`"${path}"`);
+			const cacheControl = async (url: string) =>
+				(await app.fetch(new Request(`http://localhost${url}`))).headers.get(
+					"cache-control",
+				);
+			expect(await cacheControl(String(link))).toContain("immutable");
+			expect(await cacheControl(`${path}?v=old`)).toBe("no-cache");
+			expect(await cacheControl(path)).toBe("no-cache");
+		}
+	});
+
+	test("shrinks list images, keeps them per account and remembers missing ones", async () => {
+		createUser(secondUserEmail);
+		const owner = db
+			.query("SELECT id FROM users WHERE email=?")
+			.get(bootstrapAdminEmail) as { id: number };
+		const { createThumbnail, getThumbnail, rememberMissingThumbnail } =
+			await import("./server/thumbnails");
+		// An uncompressed 600x400 bitmap, so any re-encoding is much smaller.
+		const bitmap = new Uint8Array(54 + 600 * 400 * 3).fill(120);
+		const header = new DataView(bitmap.buffer);
+		bitmap.fill(0, 0, 54);
+		bitmap.set([0x42, 0x4d]);
+		header.setUint32(2, bitmap.length, true);
+		header.setUint32(10, 54, true);
+		header.setUint32(14, 40, true);
+		header.setInt32(18, 600, true);
+		header.setInt32(22, 400, true);
+		header.setUint16(26, 1, true);
+		header.setUint16(28, 24, true);
+		const url = "https://example.com/preview.png";
+		db.query("INSERT INTO media_cache VALUES (?,?,?,?,?)").run(
+			owner.id,
+			url,
+			"image/png",
+			bitmap,
+			Date.now(),
+		);
+		const path = `/api/image?size=thumb&url=${encodeURIComponent(url)}`;
+		const first = await api(path, {}, bootstrapAdminEmail);
+		expect(first.headers.get("content-type")).toBe("image/webp");
+		const small = await first.arrayBuffer();
+		expect(small.byteLength).toBeLessThan(5000);
+		db.query("DELETE FROM media_cache").run();
+		const second = await api(path, {}, bootstrapAdminEmail);
+		expect(await second.arrayBuffer()).toEqual(small);
+		const other = db
+			.query("SELECT id FROM users WHERE email=?")
+			.get(secondUserEmail) as { id: number };
+		expect(getThumbnail(other.id, url)).toBeNull();
+
+		// Images Bun can't decode are passed through unchanged.
+		const icon = {
+			body: new Uint8Array([0, 0, 1, 0, 9, 9]),
+			contentType: "image/x-icon",
+		};
+		expect(await createThumbnail(owner.id, "https://a.test/i", icon)).toEqual(
+			icon,
+		);
+
+		const dead = "https://example.com/favicon.ico";
+		rememberMissingThumbnail(owner.id, dead);
+		expect(
+			(
+				await api(
+					`/api/image?size=thumb&url=${encodeURIComponent(dead)}`,
+					{},
+					bootstrapAdminEmail,
+				)
+			).status,
+		).toBe(404);
+		db.query("UPDATE thumbnail_cache SET saved_at=0 WHERE url=?").run(dead);
+		expect(getThumbnail(owner.id, dead)).toBeNull();
 	});
 
 	test("serves durable snapshots only to their owner and sanitizes active content and external images", async () => {

@@ -110,7 +110,10 @@ export function initList(app) {
 		else if (existing) {
 			existing.remove();
 			if (!dom.itemsList.querySelector(".item")) renderCurrentItems();
-			else showItemCount(dom.itemsList.querySelectorAll(".item").length);
+			else
+				showItemCount(
+					filters.applyClientFilters([...state.itemsById.values()]).length,
+				);
 		} else if (visible) renderCurrentItems();
 	};
 	app.loadSavedViews = savedViews.loadSavedViews;

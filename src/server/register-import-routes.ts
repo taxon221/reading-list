@@ -16,6 +16,7 @@ import {
 	parseTitleAuthorFromFilename,
 	parseUploadTags,
 } from "./item-store";
+import { titleFromUrl } from "./page-details";
 import type { AppBindings } from "./types";
 
 export function registerImportRoutes(app: Hono<AppBindings>) {
@@ -106,6 +107,7 @@ export function registerImportRoutes(app: Hono<AppBindings>) {
 
 						const title =
 							(titleIndex !== -1 ? row[titleIndex] : "")?.trim() ||
+							titleFromUrl(url) ||
 							getFallbackTitle(url);
 						const author =
 							(authorIndex !== -1 ? row[authorIndex] : "")?.trim() || "";

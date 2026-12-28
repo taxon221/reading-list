@@ -5,7 +5,7 @@ import {
 	extractArticleContent,
 	fetchRemoteMetadata,
 	getFallbackTitle,
-	parseTitle,
+	readHtmlTitle,
 	readResponseText,
 	readBoundedBytes,
 	serializeDocumentHtml,
@@ -96,10 +96,12 @@ export function registerContentRoutes(app: Hono<AppBindings>) {
 						const html = await readResponseText(response);
 						if (mode === "parsed") {
 							const article = extractArticleContent(html, finalUrl);
+							if (!article)
+								return c.json(createArticleOpenError("fetch_failed"), 502);
 							return c.json({
 								type: "html",
 								url: finalUrl,
-								title: article.title,
+								title: article.title || getFallbackTitle(finalUrl),
 								byline: article.byline,
 								excerpt: article.excerpt,
 								// Same cleanup as saved copies: sanitized, proxied
@@ -110,7 +112,7 @@ export function registerContentRoutes(app: Hono<AppBindings>) {
 						return c.json({
 							type: "html",
 							url: finalUrl,
-							title: parseTitle(html) || getFallbackTitle(finalUrl),
+							title: readHtmlTitle(html, finalUrl),
 							content: serializeDocumentHtml(html, finalUrl),
 						});
 					}

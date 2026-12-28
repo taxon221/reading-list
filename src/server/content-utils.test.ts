@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
-	decodeHtmlEntities,
+	decodeText,
+	extractArticleContent,
 	getSafeRemoteUrl,
-	parseTitle,
+	readHtmlTitle,
 } from "./content-utils";
+import { decodeHtmlEntities } from "./html-entities";
 
 describe("article metadata parsing", () => {
 	test("prefers an article heading over a site-decorated document title", () => {
@@ -14,7 +16,7 @@ describe("article metadata parsing", () => {
 				<h1 class="entry-title">Self-hosting in the era of LLMs and cheap compute</h1>
 			</article></body></html>`;
 
-		expect(parseTitle(html)).toBe(
+		expect(readHtmlTitle(html, "https://example.com/")).toBe(
 			"Self-hosting in the era of LLMs and cheap compute",
 		);
 	});
@@ -22,7 +24,7 @@ describe("article metadata parsing", () => {
 	test("stays fast on large pages without a heading", () => {
 		const html = `<title>Index</title>${'<article class="card">x</article>'.repeat(20_000)}`;
 		const start = performance.now();
-		expect(parseTitle(html)).toBe("Index");
+		expect(readHtmlTitle(html, "https://example.com/")).toBe("Index");
 		expect(performance.now() - start).toBeLessThan(2000);
 	});
 
@@ -50,5 +52,36 @@ describe("article metadata parsing", () => {
 		expect(decodeHtmlEntities("Bad &#xD800; &#57343;")).toBe(
 			"Bad \ufffd \ufffd",
 		);
+	});
+
+	test("decodes pages that aren't UTF-8", () => {
+		const latin = new Uint8Array([0x43, 0x61, 0x66, 0xe9]);
+		expect(decodeText(latin, "text/html; charset=ISO-8859-1")).toBe("Café");
+		const page = Buffer.from(
+			'<meta charset="windows-1252"><p>Caf\xe9',
+			"latin1",
+		);
+		expect(decodeText(page)).toContain("Café");
+		expect(decodeText(new TextEncoder().encode("Café"))).toBe("Café");
+		expect(decodeText(new TextEncoder().encode("ok"), "x; charset=nope")).toBe(
+			"ok",
+		);
+	});
+
+	test("doesn't save a bot check as an article", () => {
+		const url = "https://example.com/story";
+		expect(
+			extractArticleContent(
+				"<title>Just a moment...</title><p>Checking your browser</p>",
+				url,
+			),
+		).toBeNull();
+		const article = extractArticleContent(
+			`<title>Story</title><meta name="author" content="Jane Doe"><article><p>${"Real words here. ".repeat(60)}</p></article>`,
+			url,
+		);
+		expect(article?.title).toBe("Story");
+		expect(article?.byline).toBe("Jane Doe");
+		expect(article?.content).toContain("Real words here.");
 	});
 });

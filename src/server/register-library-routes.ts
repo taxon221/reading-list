@@ -8,6 +8,12 @@ import {
 	getUserSavedViews,
 	getOwnedUploadFile,
 } from "./item-store";
+import {
+	createThumbnail,
+	getThumbnail,
+	type ImageData,
+	rememberMissingThumbnail,
+} from "./thumbnails";
 import type { AppBindings, ItemRow } from "./types";
 export function registerLibraryRoutes(app: Hono<AppBindings>) {
 	app.get("/api/items/:id/content", async (c) => {
@@ -28,27 +34,41 @@ export function registerLibraryRoutes(app: Hono<AppBindings>) {
 	});
 	app.get("/api/image", async (c) => {
 		const user = getCurrentUser(c);
+		const thumbnail = c.req.query("size") === "thumb";
+		const url = c.req.query("url") || "";
+		if (url.length > 8192) return c.body(null, 400);
+		const send = (image: ImageData) =>
+			new Response(image.body, {
+				headers: {
+					"Content-Type": image.contentType,
+					"Cache-Control": `private, max-age=${thumbnail ? 30 * 86400 : 86400}`,
+					"X-Content-Type-Options": "nosniff",
+				},
+			});
 		// Sites without an icon or preview would otherwise be refetched on every
 		// visit. Timeouts and server errors may pass, so don't remember those.
 		const missing = (transient = false) =>
 			c.body(null, 404, {
 				"Cache-Control": transient ? "no-store" : "private, max-age=3600",
 			});
-		const url = c.req.query("url") || "";
-		if (url.length > 8192) return c.body(null, 400);
+		if (thumbnail) {
+			const saved = getThumbnail(user.id, url);
+			if (saved) return saved === "missing" ? missing() : send(saved);
+		}
 		const cached = db
 			.query(
 				"SELECT body,content_type FROM media_cache WHERE user_id=? AND url=?",
 			)
 			.get(user.id, url) as { body: Uint8Array; content_type: string } | null;
-		if (cached)
-			return new Response(new Uint8Array(cached.body), {
-				headers: {
-					"Content-Type": cached.content_type,
-					"Cache-Control": "private, max-age=86400",
-					"X-Content-Type-Options": "nosniff",
-				},
-			});
+		if (cached) {
+			const image = {
+				body: new Uint8Array(cached.body),
+				contentType: cached.content_type,
+			};
+			return send(
+				thumbnail ? await createThumbnail(user.id, url, image) : image,
+			);
+		}
 		try {
 			const result = await withRemoteResponse(
 				url,
@@ -69,26 +89,29 @@ export function registerLibraryRoutes(app: Hono<AppBindings>) {
 							"image/vnd.microsoft.icon",
 							"image/avif",
 						].includes(type)
-					)
+					) {
+						if (thumbnail) rememberMissingThumbnail(user.id, url);
 						return missing();
-					const body = await readBoundedBytes(response, 2 * 1024 * 1024);
+					}
+					const image = {
+						body: await readBoundedBytes(response, 2 * 1024 * 1024),
+						contentType: type,
+					};
+					// List images stay out of the full-size cache, which is small and
+					// meant for pictures inside articles.
+					if (thumbnail)
+						return send(await createThumbnail(user.id, url, image));
 					db.query("INSERT OR REPLACE INTO media_cache VALUES (?,?,?,?,?)").run(
 						user.id,
 						url,
 						type,
-						body,
+						image.body,
 						Date.now(),
 					);
 					db.query(
 						"DELETE FROM media_cache WHERE user_id=? AND url NOT IN (SELECT url FROM media_cache WHERE user_id=? ORDER BY saved_at DESC LIMIT 200)",
 					).run(user.id, user.id);
-					return new Response(body, {
-						headers: {
-							"Content-Type": type,
-							"Cache-Control": "private, max-age=86400",
-							"X-Content-Type-Options": "nosniff",
-						},
-					});
+					return send(image);
 				},
 			);
 			return result || missing();

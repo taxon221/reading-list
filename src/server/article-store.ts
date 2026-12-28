@@ -5,11 +5,13 @@ import {
 	loadJsdom,
 	withRemoteResponse,
 	readResponseText,
-	parsePreviewImage,
 	detectType,
 	fetchRemoteMetadata,
+	getFallbackTitle,
+	normalizeStoredPreviewImage,
 } from "./content-utils";
 import { getOwnedItem } from "./item-store";
+import type { ItemRow } from "./types";
 
 let cachedPurifier: DOMPurify | undefined;
 
@@ -119,6 +121,7 @@ export async function saveArticle(
 						return null;
 					const html = await readResponseText(response);
 					const article = extractArticleContent(html, finalUrl);
+					if (!article) return null;
 					const { content, text } = parseCleanArticle(
 						article.content,
 						finalUrl,
@@ -137,11 +140,12 @@ export async function saveArticle(
 							content,
 						);
 						db.query(
-							"UPDATE items SET title=CASE WHEN title='' OR title=url THEN ? ELSE title END, author=CASE WHEN author='' THEN ? ELSE author END, preview_image=CASE WHEN preview_image='' THEN ? ELSE preview_image END, reading_time_minutes=COALESCE(reading_time_minutes,?) WHERE id=? AND user_id=? AND url=?",
+							"UPDATE items SET title=CASE WHEN title='' OR title=url OR title=? THEN ? ELSE title END, author=CASE WHEN author='' THEN ? ELSE author END, preview_image=CASE WHEN preview_image='' THEN ? ELSE preview_image END, reading_time_minutes=COALESCE(reading_time_minutes,?) WHERE id=? AND user_id=? AND url=?",
 						).run(
-							article.title || item.url,
+							getFallbackTitle(item.url),
+							article.title || item.title || item.url,
 							article.byline || "",
-							parsePreviewImage(html, finalUrl) || "",
+							article.image || "",
 							Math.max(1, Math.ceil(text.trim().split(/\s+/).length / 200)),
 							itemId,
 							userId,
@@ -210,20 +214,35 @@ export function savedType(url: string, type: unknown) {
 export async function enrichSavedItem(userId: number, itemId: number) {
 	const item = getOwnedItem(itemId, userId);
 	if (!item) return;
-	if (item.type === "article") {
-		await saveArticle(userId, itemId);
-		return;
-	}
+	const saved = item.type === "article" && (await saveArticle(userId, itemId));
+	const current = saved ? getOwnedItem(itemId, userId) : item;
+	if (!current || (saved && hasTitle(current) && current.author)) return;
+	await fillItemDetails(current);
+}
+
+const hasTitle = (item: Pick<ItemRow, "title" | "url">) =>
+	Boolean(item.title) &&
+	item.title !== item.url &&
+	item.title !== getFallbackTitle(item.url);
+
+/** Looks up missing details; never replaces a title or author already there. */
+export async function fillItemDetails(
+	item: Pick<ItemRow, "id" | "user_id" | "url" | "title" | "author">,
+) {
 	const meta = await fetchRemoteMetadata(item.url);
-	if (!meta) return;
+	const title = hasTitle(item) ? "" : meta?.title || "";
+	if (!meta || !(title || meta.author || meta.image)) return false;
 	db.query(
-		"UPDATE items SET title=CASE WHEN title='' THEN ? ELSE title END,author=CASE WHEN author='' THEN ? ELSE author END,preview_image=CASE WHEN preview_image='' THEN ? ELSE preview_image END WHERE id=? AND user_id=? AND url=?",
+		"UPDATE items SET title=CASE WHEN ?<>'' AND title=? THEN ? ELSE title END,author=CASE WHEN author='' THEN ? ELSE author END,preview_image=CASE WHEN preview_image='' THEN ? ELSE preview_image END WHERE id=? AND user_id=? AND url=?",
 	).run(
-		meta.title,
+		title,
+		item.title,
+		title,
 		meta.author || "",
-		meta.image || "",
-		itemId,
-		userId,
+		normalizeStoredPreviewImage(meta.image),
+		item.id,
+		item.user_id,
 		item.url,
 	);
+	return Boolean(title || (!item.author && meta.author));
 }

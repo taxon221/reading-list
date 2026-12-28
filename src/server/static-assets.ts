@@ -18,6 +18,7 @@ type CachedBundle = {
 
 const PUBLIC_ROOT = resolve("public");
 const JS_ENTRY = "./public/static/app.js";
+const WEBAUTHN_PATH = "/static/vendor/webauthn.js";
 const JS_APP_DIR = "public/static/app";
 const CSS_FILES = [
 	"public/static/styles/base.css",
@@ -64,6 +65,11 @@ let jsBundleInFlight: Promise<CachedBundle> | null = null;
 let cssBundleCache: CachedBundle | null = null;
 let cssBundleInFlight: Promise<CachedBundle> | null = null;
 
+/** The ETag without its wrapper, used as ?v= in the page's asset links. */
+function assetVersion(asset: CachedAsset) {
+	return asset.etag.replace(/^W\/|"/g, "");
+}
+
 function acceptsGzip(c: Context): boolean {
 	return (c.req.header("Accept-Encoding") || "").includes("gzip");
 }
@@ -98,7 +104,13 @@ function sendAsset(c: Context, asset: CachedAsset, revalidate: boolean) {
 	const headers = new Headers();
 	if (revalidate) {
 		headers.set("ETag", asset.etag);
-		headers.set("Cache-Control", "no-cache");
+		// A link naming this exact version never needs checking again.
+		headers.set(
+			"Cache-Control",
+			c.req.query("v") === assetVersion(asset)
+				? "private, max-age=31536000, immutable"
+				: "no-cache",
+		);
 		headers.set("CDN-Cache-Control", "no-store");
 		headers.set("Vary", "Accept-Encoding");
 		if (matchesIfNoneMatch(c.req.header("If-None-Match"), asset.etag)) {
@@ -123,19 +135,45 @@ function sendAsset(c: Context, asset: CachedAsset, revalidate: boolean) {
 	});
 }
 
-export function servePrecompressedHtml(
-	c: Context,
-	raw: Uint8Array<ArrayBuffer>,
-	gzip: Uint8Array<ArrayBuffer>,
-) {
+let cachedPage: { key: string; asset: CachedAsset } | null = null;
+
+/** Sends the page with its asset links pinned to the current versions. */
+export async function servePage(c: Context, html: string) {
+	const assets = await Promise.all([
+		loadJsBundle().catch(() => null),
+		loadCssBundle().catch(() => null),
+		loadDiskAsset(resolve(PUBLIC_ROOT, WEBAUTHN_PATH.slice(1))),
+	]);
+	const versions = assets.map((asset) => (asset ? assetVersion(asset) : ""));
+	const key = versions.join();
+	if (cachedPage?.key !== key) {
+		let page = html;
+		for (const [index, path] of [
+			"/static/app.bundle.js",
+			"/static/styles.bundle.css",
+			WEBAUTHN_PATH,
+		].entries())
+			if (versions[index])
+				page = page.replaceAll(`"${path}"`, `"${path}?v=${versions[index]}"`);
+		cachedPage = {
+			key,
+			asset: buildAsset(
+				new TextEncoder().encode(page),
+				"text/html; charset=UTF-8",
+				"",
+				true,
+			),
+		};
+	}
+	const { raw, gzip } = cachedPage.asset;
 	const headers = new Headers({
 		"Content-Type": "text/html; charset=UTF-8",
 		"Cache-Control": "no-store, max-age=0",
 		"CDN-Cache-Control": "no-store",
 		Vary: "Accept-Encoding",
 	});
-	const useGzip = acceptsGzip(c);
-	const body = useGzip ? gzip : raw;
+	const useGzip = Boolean(gzip) && acceptsGzip(c);
+	const body = useGzip && gzip ? gzip : raw;
 	if (useGzip) {
 		headers.set("Content-Encoding", "gzip");
 	}
@@ -155,13 +193,17 @@ export function serveDiskAsset(
 	if (resolved !== PUBLIC_ROOT && !resolved.startsWith(PUBLIC_ROOT + sep)) {
 		return c.notFound();
 	}
+	const asset = loadDiskAsset(resolved);
+	return asset ? sendAsset(c, asset, revalidate) : c.notFound();
+}
 
+function loadDiskAsset(resolved: string): CachedAsset | null {
 	let stats: ReturnType<typeof statSync>;
 	try {
 		stats = statSync(resolved);
-		if (!stats.isFile()) return c.notFound();
+		if (!stats.isFile()) return null;
 	} catch {
-		return c.notFound();
+		return null;
 	}
 
 	const cached = diskCache.get(resolved);
@@ -170,7 +212,7 @@ export function serveDiskAsset(
 		cached.mtimeMs === stats.mtimeMs &&
 		cached.size === stats.size
 	) {
-		return sendAsset(c, cached, revalidate);
+		return cached;
 	}
 
 	const ext = extname(resolved).toLowerCase();
@@ -185,7 +227,7 @@ export function serveDiskAsset(
 		stats.mtimeMs,
 	);
 	diskCache.set(resolved, asset);
-	return sendAsset(c, asset, revalidate);
+	return asset;
 }
 
 function getSourceStamp(files: string[]): string {

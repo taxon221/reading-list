@@ -26,6 +26,34 @@ async function fetchMetadata(url) {
 	return response.json();
 }
 
+const DETAIL_CHECKS_MS = [1200, 2500, 5000, 9000, 12000];
+const DETAIL_FIELDS = [
+	"title",
+	"author",
+	"preview_image",
+	"reading_time_minutes",
+];
+
+/** Shows a new item's title and author once the server has looked them up. */
+async function showDetailsWhenReady(app, id) {
+	const account = state.authUi.currentUser?.email;
+	for (const delay of DETAIL_CHECKS_MS) {
+		await new Promise((resolve) => setTimeout(resolve, delay));
+		if (state.isUnauthorized || state.authUi.currentUser?.email !== account)
+			return;
+		const fresh = await fetch(`/api/items/${id}`)
+			.then((response) => (response.ok ? response.json() : null))
+			.catch(() => null);
+		const item = state.itemsById.get(Number(id));
+		if (!fresh || !item) continue;
+		if (DETAIL_FIELDS.some((field) => fresh[field] !== item[field])) {
+			for (const field of DETAIL_FIELDS) item[field] = fresh[field];
+			app.refreshReaderItem?.(id);
+		}
+		if (fresh.title && fresh.author) return;
+	}
+}
+
 const submitLabel = () => (state.addMode === "rss" ? "Add RSS feed" : "Add");
 
 let metadataLookup = 0;
@@ -108,6 +136,7 @@ function configureAddModal(mode) {
 
 function closeAddModal() {
 	cancelMetadataLookup();
+	if (dom.titleInput) dom.titleInput.placeholder = "Title";
 	if (!dom.addModal) return;
 	dom.addModal.style.display = "none";
 	document.body.classList.remove("modal-open");
@@ -446,6 +475,7 @@ function initMetadataLookup() {
 	dom.urlInput?.addEventListener("input", (event) => {
 		const url = event.target.value.trim();
 		cancelMetadataLookup();
+		if (dom.titleInput) dom.titleInput.placeholder = "Title";
 		const lookup = metadataLookup;
 		state.fetchedMeta = null;
 
@@ -476,6 +506,10 @@ function initMetadataLookup() {
 			if (lookup !== metadataLookup) return;
 			if (meta && dom.urlInput?.value.trim() === url) {
 				state.fetchedMeta = meta;
+				if (dom.titleInput)
+					dom.titleInput.placeholder = meta.title
+						? "Title"
+						: "Couldn't find a title. You can type one.";
 				if (dom.titleInput?.value === initialTitle) {
 					dom.titleInput.value = meta.title || "";
 				}
@@ -563,6 +597,8 @@ async function submitItemForm(app, event) {
 				? "Already saved in your library."
 				: "Saved to your reading list.",
 		);
+		if (!result.duplicate && !(title && author))
+			void showDetailsWhenReady(app, result.id);
 		if (result.duplicate) {
 			const existing = await fetch(`/api/items/${result.id}`).then((response) =>
 				response.json(),
@@ -652,6 +688,7 @@ async function handleShareTarget(app) {
 			openAddModal("link");
 			dom.urlInput.value = pending.url;
 			dom.titleInput.value = pending.title || "";
+			dom.urlInput.dispatchEvent(new Event("input", { bubbles: true }));
 			await saveDraft();
 			cleanShareParams();
 			return;

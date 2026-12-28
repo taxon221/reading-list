@@ -72,6 +72,18 @@ bun run dev
 
 Library data and account credentials are stored in `data/reading-list.db`; uploaded PDFs and EPUBs are stored in `data/uploads/`. Use `bun run backup` or back up the complete data directory while the app is stopped.
 
+Articles open fastest from their saved copy. New links are saved automatically; to save copies of older articles as well, run:
+
+```bash
+bun run backfill:articles
+```
+
+To fill in missing titles and authors for items you already have, run the command below. It never replaces a title or author that is already there.
+
+```bash
+bun run backfill:details
+```
+
 ## RSS subscriptions
 
 Paste an RSS or Atom feed URL into Add → Add RSS feed, for example:

@@ -362,7 +362,8 @@ export function focusReaderFrame(iframe) {
 	iframe.contentWindow?.focus();
 }
 
-export async function fetchParsedArticle(articleUrl) {
+/** Loads an article, reusing a request for it that already started. */
+export async function fetchParsedArticle(articleUrl, started = null) {
 	const safeArticleUrl = getSafeReaderFetchUrl(
 		articleUrl,
 		new Set(["/api/proxy", "/api/items"]),
@@ -375,7 +376,8 @@ export async function fetchParsedArticle(articleUrl) {
 		};
 	}
 
-	const response = await fetch(safeArticleUrl).catch(() => null);
+	const response =
+		(await started) || (await fetch(safeArticleUrl).catch(() => null));
 	if (response?.status === 401) {
 		window.dispatchEvent(new Event("reading:signin"));
 		return {

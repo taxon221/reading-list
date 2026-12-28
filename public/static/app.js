@@ -1,4 +1,4 @@
-import { initNetwork } from "./app/network.js";
+import { dropEarlyResponses, initNetwork } from "./app/network.js";
 import { initAppAuth } from "./app/auth-ui.js";
 import { initDrafts, restoreDraft } from "./app/drafts.js";
 import { initAccessibility } from "./app/accessibility.js";
@@ -50,6 +50,7 @@ initLibraryTools();
 loadAuthUi().then(async () => {
 	const showingInvitation = await app.prepareInvitation();
 	if (state.authUi.authMode === "app" && !state.authUi.currentUser) {
+		dropEarlyResponses();
 		showSignedOutState();
 		if (!showingInvitation) app.showSignIn();
 		return;
@@ -60,6 +61,7 @@ loadAuthUi().then(async () => {
 		app.loadItems?.(),
 		app.loadTags?.(),
 	]);
+	dropEarlyResponses();
 	await app.handleShareTarget?.();
 	if (state.authUi.currentUser) await restoreDraft(app);
 	// The installed app's "Add link" shortcut opens /#add.

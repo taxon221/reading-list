@@ -12,10 +12,11 @@ await Bun.write(
 import { initList } from ${JSON.stringify(resolve("public/static/app/list.js"))};
 import { initReader } from ${JSON.stringify(resolve("public/static/app/reader.js"))};
 import { state } from ${JSON.stringify(resolve("public/static/app/shared.js"))};
+import { dropEarlyResponses, initNetwork } from ${JSON.stringify(resolve("public/static/app/network.js"))};
 const app = { state };
 state.authUi.currentUser = { email: "reader@example.com" };
 initList(app); initReader(app);
-window.progressFixture = { app, state };
+window.progressFixture = { app, state, dropEarlyResponses, initNetwork };
 `,
 );
 const code = await buildBrowserCode(entry);
@@ -242,6 +243,112 @@ test("keeps queued progress with its original account when accounts change", asy
 		expect(w.document.querySelector(".item-progress-label")?.textContent).toBe(
 			"0%",
 		);
+	} finally {
+		fixture.browser.window.close();
+	}
+});
+
+test("fills a large list in batches and stops when the list is replaced", async () => {
+	const many = Array.from({ length: 500 }, (_, index) => ({
+		...item(),
+		id: index + 1,
+	}));
+	const fixture = openBrowser(async (path) =>
+		Response.json(path === "/api/items" ? many : []),
+	);
+	const { app, w } = fixture;
+	const ids = () =>
+		[...w.document.querySelectorAll("#items-list .item")].map((row) =>
+			Number((row as HTMLElement).dataset.id),
+		);
+	try {
+		await app.loadItems();
+		expect(ids().length).toBeLessThan(500);
+		await until(() => ids().length === 500);
+		expect(ids()).toEqual(many.map((entry) => entry.id));
+
+		// Signing out empties the list; no leftover batch may refill it.
+		app.refreshList();
+		expect(ids().length).toBeLessThan(500);
+		w.document.getElementById("items-list")?.replaceChildren();
+		await new Promise((resolve) => setTimeout(resolve, 60));
+		expect(ids()).toEqual([]);
+	} finally {
+		fixture.browser.window.close();
+	}
+});
+
+test("uses each early response once and drops the rest after a change or sign-out", async () => {
+	const requests: string[] = [];
+	const { browser, w } = createBrowser();
+	w.fetch = async (path: string, init: RequestInit = {}) => {
+		requests.push(`${init.method || "GET"} ${path}`);
+		return Response.json("network");
+	};
+	w.Headers = Headers;
+	w.eval(code);
+	const { dropEarlyResponses, initNetwork } = w.progressFixture;
+	initNetwork();
+	const start = () => {
+		w.earlyResponses = {
+			"/api/items": Promise.resolve(Response.json("early")),
+			"/api/tags": Promise.resolve(Response.json("early")),
+		};
+	};
+	const read = async (path: string) => (await w.fetch(path)).json();
+	try {
+		start();
+		expect(await read("/api/items")).toBe("early");
+		expect(await read("/api/items")).toBe("network");
+		await w.fetch("/api/items/1", { method: "PATCH" });
+		expect(await read("/api/tags")).toBe("network");
+		start();
+		dropEarlyResponses();
+		expect(await read("/api/items")).toBe("network");
+		expect(requests).toHaveLength(4);
+	} finally {
+		browser.window.close();
+	}
+});
+
+test("shows an article before its highlights arrive and still counts them", async () => {
+	let releaseHighlights: ((response: Response) => void) | undefined;
+	const article = {
+		...item(),
+		url: "https://example.com/story",
+		type: "article",
+	};
+	const fixture = openBrowser(async (path) => {
+		if (path.endsWith("/highlights"))
+			return new Promise<Response>((resolve) => {
+				releaseHighlights = resolve;
+			});
+		if (path.endsWith("/content"))
+			return Response.json({
+				type: "html",
+				title: "Story",
+				byline: "",
+				excerpt: "",
+				content: "<p>Quote</p>",
+			});
+		return Response.json(path === "/api/items" ? [article] : []);
+	});
+	const { app, w, state, close } = fixture;
+	w.URL.createObjectURL = () => "about:blank";
+	w.URL.revokeObjectURL = () => {};
+	try {
+		await app.loadItems();
+		await app.openReader(1, article.url, "Story", "article");
+		expect(w.document.querySelector("#reader-content iframe")).toBeTruthy();
+		expect(state.currentHighlights).toEqual([]);
+		releaseHighlights?.(
+			Response.json([{ id: 5, item_id: 1, selected_text: "Quote", note: "" }]),
+		);
+		await until(() => state.currentHighlights.length === 1);
+		close();
+		expect(
+			w.document.querySelector(".item-has-highlights")?.textContent?.trim(),
+		).toBe("1");
 	} finally {
 		fixture.browser.window.close();
 	}

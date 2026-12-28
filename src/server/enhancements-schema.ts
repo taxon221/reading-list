@@ -30,6 +30,11 @@ export function createEnhancementsSchema(db: Database) {
   content_type TEXT NOT NULL, body BLOB NOT NULL, saved_at INTEGER NOT NULL,
   PRIMARY KEY (user_id, url)
  );
+ CREATE TABLE IF NOT EXISTS thumbnail_cache (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, url TEXT NOT NULL,
+  content_type TEXT NOT NULL, body BLOB NOT NULL, saved_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, url)
+ );
  CREATE TABLE IF NOT EXISTS pending_shares (
   token_hash TEXT PRIMARY KEY, payload BLOB NOT NULL, expires_at INTEGER NOT NULL
  );

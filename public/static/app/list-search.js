@@ -71,7 +71,7 @@ function runSearchChange(immediate = false) {
 	}
 	searchDebounce = window.setTimeout(() => {
 		onSearchChanged();
-	}, 90);
+	}, 25);
 }
 
 function createSearchFieldToken(field, operator, value) {

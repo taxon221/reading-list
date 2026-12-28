@@ -1,4 +1,5 @@
 import { db, initDb } from "./db";
+import { fillItemDetails, saveArticle } from "./server/article-store";
 import {
 	fetchRemoteMetadata,
 	normalizeStoredPreviewImage,
@@ -6,7 +7,10 @@ import {
 
 type ItemRow = {
 	id: number;
+	user_id: number;
 	url: string;
+	title: string;
+	author: string;
 };
 
 type BackfillStats = {
@@ -20,35 +24,52 @@ type BackfillMode = {
 	label: string;
 	emptyMessage: string;
 	selectSql: string;
-	updateSql: string;
-	extractValue: (
-		metadata: Awaited<ReturnType<typeof fetchRemoteMetadata>>,
-	) => string | number | null;
+	/** Returns whether the item changed. */
+	update: (item: ItemRow) => Promise<boolean>;
 };
 
 const MODES: Record<string, BackfillMode> = {
+	details: {
+		label: "missing titles and authors",
+		emptyMessage: "Every item has a title and author.",
+		selectSql: `
+			SELECT id, user_id, url, title, author
+			FROM items
+			WHERE (author = '' OR title = '' OR title = url
+				OR url LIKE '%//' || title || '/%' OR url LIKE '%//www.' || title || '/%')
+				AND (url LIKE 'http://%' OR url LIKE 'https://%')
+			ORDER BY created_at DESC, id DESC
+			LIMIT ?
+		`,
+		update: fillItemDetails,
+	},
 	"preview-images": {
 		label: "preview images",
 		emptyMessage: "No items need preview-image backfill.",
 		selectSql: `
-			SELECT id, url
+			SELECT id, user_id, url, title, author
 			FROM items
 			WHERE TRIM(preview_image) = ''
 				AND (url LIKE 'http://%' OR url LIKE 'https://%')
 			ORDER BY id ASC
 			LIMIT ?
 		`,
-		updateSql: "UPDATE items SET preview_image = ? WHERE id = ?",
-		extractValue(metadata) {
+		async update(item) {
+			const metadata = await fetchRemoteMetadata(item.url);
 			const previewImage = normalizeStoredPreviewImage(metadata?.image);
-			return previewImage || null;
+			if (!previewImage) return false;
+			db.query("UPDATE items SET preview_image = ? WHERE id = ?").run(
+				previewImage,
+				item.id,
+			);
+			return true;
 		},
 	},
 	"reading-times": {
 		label: "reading times",
 		emptyMessage: "No items need reading-time backfill.",
 		selectSql: `
-			SELECT id, url
+			SELECT id, user_id, url, title, author
 			FROM items
 			WHERE type = 'article'
 				AND reading_time_minutes IS NULL
@@ -56,10 +77,32 @@ const MODES: Record<string, BackfillMode> = {
 			ORDER BY id ASC
 			LIMIT ?
 		`,
-		updateSql: "UPDATE items SET reading_time_minutes = ? WHERE id = ?",
-		extractValue(metadata) {
+		async update(item) {
+			const metadata = await fetchRemoteMetadata(item.url);
 			const minutes = Number(metadata?.reading_time_minutes);
-			return Number.isInteger(minutes) && minutes > 0 ? minutes : null;
+			if (!Number.isInteger(minutes) || minutes <= 0) return false;
+			db.query("UPDATE items SET reading_time_minutes = ? WHERE id = ?").run(
+				minutes,
+				item.id,
+			);
+			return true;
+		},
+	},
+	articles: {
+		label: "saved article copies",
+		emptyMessage: "Every article already has a saved copy.",
+		selectSql: `
+			SELECT i.id, i.user_id, i.url, i.title, i.author
+			FROM items i
+			LEFT JOIN article_snapshots s ON s.item_id = i.id AND s.url = i.url
+			WHERE i.type = 'article'
+				AND s.item_id IS NULL
+				AND (i.url LIKE 'http://%' OR i.url LIKE 'https://%')
+			ORDER BY i.created_at DESC, i.id DESC
+			LIMIT ?
+		`,
+		async update(item) {
+			return Boolean(await saveArticle(item.user_id, item.id));
 		},
 	},
 };
@@ -73,21 +116,14 @@ function readNumericFlag(name: string, fallback: number): number {
 async function runWorker(
 	items: ItemRow[],
 	mode: BackfillMode,
-	updateStmt: ReturnType<typeof db.query>,
 	stats: BackfillStats,
 ) {
 	for (const item of items) {
 		stats.scanned += 1;
 
 		try {
-			const metadata = await fetchRemoteMetadata(item.url);
-			const value = mode.extractValue(metadata);
-			if (value === null) {
-				stats.unchanged += 1;
-			} else {
-				updateStmt.run(value, item.id);
-				stats.updated += 1;
-			}
+			if (await mode.update(item)) stats.updated += 1;
+			else stats.unchanged += 1;
 		} catch {
 			stats.failed += 1;
 		}
@@ -121,7 +157,6 @@ async function main() {
 		return;
 	}
 
-	const updateStmt = db.query(mode.updateSql);
 	const workerCount = Math.min(concurrency, items.length);
 	const buckets = Array.from({ length: workerCount }, () => [] as ItemRow[]);
 	for (const [index, item] of items.entries()) {
@@ -139,9 +174,7 @@ async function main() {
 		`Backfilling ${mode.label} for ${items.length} items with concurrency ${workerCount}...`,
 	);
 
-	await Promise.all(
-		buckets.map((bucket) => runWorker(bucket, mode, updateStmt, stats)),
-	);
+	await Promise.all(buckets.map((bucket) => runWorker(bucket, mode, stats)));
 
 	console.log(JSON.stringify(stats, null, 2));
 }

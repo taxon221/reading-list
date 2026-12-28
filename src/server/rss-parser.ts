@@ -1,4 +1,4 @@
-import { decodeHtmlEntities } from "./content-utils";
+import { decodeHtmlEntities } from "./html-entities";
 
 export type ParsedFeedItem = {
 	externalId: string;
